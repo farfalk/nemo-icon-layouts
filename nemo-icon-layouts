@@ -867,6 +867,14 @@ run_apply() {  # restore | undo
 # detected well inside the time Nemo takes to re-create its desktops.
 readonly SWEEP=3
 
+# A resume hands xrandr back before the GPU has finished detecting outputs, so
+# the first tick after a wake can see half the displays and read that as an
+# unplug: on 2026-12-01 the external screen's EDID was unreadable for seconds
+# after a hibernation. A frozen process cannot time itself with sleep, but the
+# wall clock jumps, and that is the only evidence of how long we were gone.
+readonly SUSPEND_GAP=30
+readonly WAKE_QUIET=15
+
 notify() {  # message; title is fixed, and a toast is never fatal
     command -v notify-send >/dev/null 2>&1 || return 0
     notify-send -a nemo-icon-layouts -i video-display 'Nemo desktop layout' "$1" >/dev/null 2>&1
@@ -1001,7 +1009,7 @@ watch_stop() {
 }
 
 run_watch() {
-    local key
+    local key last now
     manageable || return "$EX_NA"
     take_lock || return "$EX_LOCK"
     key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
@@ -1009,11 +1017,20 @@ run_watch() {
     WATCH_KEY=$key
     WATCH_STAT=''
     WATCH_WARNED=''
+    WATCH_WAKE=0
     say "watch: settled on $key"
     trap watch_stop TERM INT
 
+    last=$(date +%s)
     while :; do
         sleep "$SWEEP"
+        now=$(date +%s)
+        if [ $((now - last)) -gt "$SUSPEND_GAP" ]; then
+            WATCH_WAKE=$((now + WAKE_QUIET))
+            say 'watch: back from suspend, letting the displays settle'
+        fi
+        last=$now
+        [ "$now" -lt "$WATCH_WAKE" ] && continue
         watch_tick
     done
 }

@@ -20,12 +20,14 @@ setup() {
     export GSETTINGS_STATE="$FIX/gsettings.state"
     export XRANDR_MODE="$FIX/xrandr.mode"
     export NOTIFY_LOG="$FIX/notify.log"
+    export FAKE_NOW="$FIX/now"
 
     P="$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050"
 
     mkdir -p "$NEMO_ICON_LAYOUTS_CONFIG" "$NEMO_ICON_LAYOUTS_DESKTOP" \
         "$XDG_DATA_HOME/gvfs-metadata" "$GIO_STORE"
     printf "'true'\n" >"$GSETTINGS_STATE"
+    date +%s >"$FAKE_NOW"
     write_keyfile
     write_bin
 }
@@ -210,7 +212,13 @@ EOF
 # eDP-1-1=1680x1050 in it, which is indistinguishable from a real event.
 printf '%s\n' "$*" >>"${NOTIFY_LOG:?}"
 EOF
-    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep" "$PH/notify-send"
+    cat >"$PH/date" <<'EOF'
+#!/bin/sh
+# the watcher's only use of the clock. A test moves this file forward to pretend
+# the process was frozen, which is the one thing sleep cannot imitate.
+cat "${FAKE_NOW:?}"
+EOF
+    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep" "$PH/notify-send" "$PH/date"
     PATH="$PH:$PATH"
 }
 
@@ -645,6 +653,34 @@ EOF
     stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - |
         awk -F'\t' '$1 == "f" && $2 ~ /note[.]txt$/ { print $3 "," $4 }')
     [ "$stored" = "640,480" ]
+
+    stop_watch
+}
+
+@test "a wake does not trust the displays it sees before the GPU is back" {
+    local t0
+    t0=$(cat "$FAKE_NOW")
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+        m 0 eDP-1-1 127 92 0 k home 300 400 0 1
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 4
+
+    # the wake: the wall clock jumps and HDMI-0 has not been re-detected yet
+    printf 'one\n' >"$XRANDR_MODE"
+    printf '%s\n' "$((t0 + 600))" >"$FAKE_NOW"
+    sleep 5
+
+    # inside the quiet window a missing output is a driver in progress, so the
+    # laptop-only profile must not be restored over the live arrangement
+    grep -q 'back from suspend' "$FIX/watch.log"
+    [ "$(get_kf home nemo-icon-position)" = "46,198" ]
+
+    # and when the window expires the switch happens exactly as before
+    printf '%s\n' "$((t0 + 620))" >"$FAKE_NOW"
+    sleep 8
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 
     stop_watch
 }
