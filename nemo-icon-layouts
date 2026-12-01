@@ -863,7 +863,7 @@ run_apply() {  # restore | undo
 # The watcher
 # ---------------------------------------------------------------------------
 
-# 3 s: measured 15 ms per tick, 0.5 % of one core, and the topology change is
+# 3 s: measured 17 ms per tick, 0.6 % of one core, and the topology change is
 # detected well inside the time Nemo takes to re-create its desktops.
 readonly SWEEP=3
 
