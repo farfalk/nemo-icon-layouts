@@ -364,6 +364,20 @@ outputs() {
         }'
 }
 
+# A connector with no mode is either asleep or gone, and xrandr cannot say which
+# afterwards: this names the ones still listed as connected, so a switch can say
+# whether it was a sleeping display or a pulled cable.
+outputs_without_mode() {
+    xrandr --query 2>/dev/null | awk '
+        / connected / {
+            mode = 0
+            for (i = 2; i <= NF; i++)
+                if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/) { mode = 1; break }
+            if (!mode) out = out " " $1
+        }
+        END { if (out != "") printf "%s", substr(out, 2) }'
+}
+
 load_outputs() {
     local conn wh
     OUT_N=0
@@ -940,6 +954,14 @@ watch_switch() {
     load_outputs || { err 'watch: xrandr reported no connected output'; return 1; }
     if ! key=$(topology_key); then return 1; fi
     [ "$key" = "$WATCH_KEY" ] && return 0
+
+    # The only chance to tell a display that went to sleep from a cable that came
+    # out: both arrive here as a lost output, and only one is still connected.
+    if m=$(outputs_without_mode) && [ -n "$m" ]; then
+        say "watch: $m connected without a mode: a sleeping display looks unplugged"
+    else
+        say "watch: every connected output has a mode"
+    fi
 
     dir=$(profile_dir "$key")
     if [ -f "$dir/icons" ]; then

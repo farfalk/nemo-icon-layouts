@@ -580,6 +580,9 @@ EOF
 
     grep -q 'watch: settled on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
     grep -q 'watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1680x1050, restored' "$FIX/watch.log"
+    # the fixture's unplugged topology still lists HDMI-0 as connected, just
+    # without a mode, so the switch has to say which of the two it saw
+    grep -q 'watch: HDMI-0 connected without a mode' "$FIX/watch.log"
     [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 }
 
