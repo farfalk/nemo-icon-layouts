@@ -3,7 +3,8 @@
 > **Status: grilled, 2026-12-01.** Every decision below survived a grilling
 > round against the Nemo 6.6.3 source, three sibling repos and the prior art.
 > Facts marked *verified* were read from source or observed on this machine.
-> P0 landed on 2026-12-01: see `docs/timestamp-gate.md`. The gate is open.
+> P0 landed on 2026-12-01 (`docs/timestamp-gate.md`), P1 and P2 the same day.
+> The gate is open.
 
 Remember Nemo desktop icon positions per display topology, and put them back.
 One script, user space, no root.
@@ -202,6 +203,33 @@ Exit: two topologies saved and swapped back and forth twice, `--dry-run` showing
 the exact writes; bats proves a fixture round-trips and that a clipped position
 is clamped, not dropped.
 
+**Landed 2026-12-01.** 38 bats tests green, shellcheck clean. On this machine:
+`--save` captured 24 icons (9 keyfile sections + 15 files) for
+`HDMI-0=1920x1080+eDP-1-1=1680x1050`; an identity `--restore` took 1.06 s end to
+end and came back with all 37 records unchanged and the keyfile still 2876 bytes.
+Nemo re-stamped both layout timestamps afterwards, which is the per-restore
+deletion confirmed. Then HDMI-0 was switched off with `xrandr` and back, twice:
+each replug scrambled 20 records, each `--restore` brought back 37/37. Two
+profiles exist, 24 icons each.
+
+What the write path turned out to be:
+
+- gvfs metadata is **all strings**, `metadata::monitor` included. `gio set -t
+  string` for every attribute; a `uint32` write would break the type Nemo reads.
+- `gio info` takes a comma-separated attribute list, so it costs one process per
+  file rather than three. 24 icons → 24 processes at save. The same one-per-file
+  cost would make 5,000 icons take minutes; that limit is documented, not hidden.
+- Monitor identity is the connector, resolved to Nemo's index at restore time. A
+  saved icon whose connector is not connected is skipped, not lost.
+- `map_pos` recovers the grid phase as `px % pitch`, so a resolution change moves
+  icons by whole cells and keeps their column offsets. At an unchanged pitch
+  nothing is transformed: P0 proved an off-grid pixel survives verbatim.
+- The stale-section filter from `--check` is the capture filter too. Nemo never
+  deletes a volume section, so a profile carrying all 22 would restore a year of
+  history over the live layout.
+- `metadata::nemo-icon-position-timestamp` is never written: with the layout key
+  deleted, the per-item gate cannot fire.
+
 ### P3 — automation
 
 `--watch` plus a systemd **user** unit. Departure capture with the D13 guard,
@@ -253,7 +281,12 @@ Run before each phase exit.
 
 ## Ponytail tripwires
 
-- Script over **700 lines** → the design is wrong, delete a feature.
+- Script over **1,200 lines** → the design is wrong, delete a feature.
+  Raised from 700 on 2026-12-01 by decision. P2 landed at 891 lines, 710 of them
+  code, and every piece of it is load-bearing: two stores, two identities (section
+  label and file path), the gate, the lock, the desktop lifecycle, and the
+  read-back. The 700 was written before the write path existed. "Finish the plan,
+  we'll refactor later." P3 is expected near 1,030.
 - Over **12 files** before P4 → something is being abstracted for nobody. Count
   the mandatory nine: script, `Makefile`, `tests/cli.bats`, `docs/timestamp-gate.md`,
   `README.md`, `LICENSE`, `CHANGELOG.md`, `.shellcheckrc`, `AGENTS.md`.

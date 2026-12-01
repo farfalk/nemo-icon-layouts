@@ -2,10 +2,18 @@
 #
 # nemo-layouts — remember Nemo desktop icon positions per display topology
 #
-# Read-only as of P1. Every verb below only inspects; nothing is written.
+# --check, --list, --version, --help and --dry-run inspect and write nothing.
+# Every other verb goes through one path: stop nemo-desktop, write both stores,
+# read the writes back, start nemo-desktop.
 #
-#   nemo-layouts --check     probe this machine and say whether it can work
-#   nemo-layouts --list      list the profiles in the state directory
+#   nemo-layouts --check              probe this machine, write nothing
+#   nemo-layouts --list               list the profiles in the state directory
+#   nemo-layouts --save               save the layout for this topology
+#   nemo-layouts --save --force       save, keeping the old one as .prev
+#   nemo-layouts --snapshot           save without the overwrite guard
+#   nemo-layouts --restore            put the saved layout back
+#   nemo-layouts --restore --dry-run  print every write, perform none
+#   nemo-layouts --undo               go back to before the last restore
 #   nemo-layouts --version
 #   nemo-layouts --help
 #
@@ -27,36 +35,76 @@ VERSION="0.1.0"
 readonly EX_OK=0
 readonly EX_NA=1        # cannot be managed here
 readonly EX_USAGE=2
+readonly EX_TOPO=3      # no profile for this topology
+readonly EX_LOCK=4      # another instance holds the lock
+readonly EX_EXISTS=5    # refusing to overwrite a profile
+readonly EX_NOSTOP=6    # the desktop did not stop, or did not come back
+readonly EX_VERIFY=7    # a write did not read back
 
 PROG=${0##*/}
 FAILS=0
+DRY=0
+FORCE=0
+RESTART=0
+CTL=''
+GV=()
 
 say() { printf '%s\n' "$*"; }
 row() { printf '  %-14s %s\n' "$1" "$2"; }
 bad() { printf '  %-14s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
+err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+
+# Every exit path goes through here. Nothing may leave the desktop stopped, and
+# nothing may leave a control file behind.
+on_exit() {
+    local rc=$?
+    [ -z "$CTL" ] || rm -f "$CTL"
+    if [ "$RESTART" -eq 1 ]; then
+        RESTART=0
+        if ! desktop_start; then
+            err 'the desktop did not come back: gsettings set org.nemo.desktop show-desktop-icons true'
+            [ "$rc" -eq 0 ] && rc=$EX_NOSTOP
+        fi
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
 
 usage() {
     cat <<EOF
 $PROG $VERSION — remember Nemo desktop icon positions per display topology
 
-Usage: $PROG [--check | --list | --version | --help]
+Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
+              [--dry-run] [--force]
 
   --check     probe this machine: session, Nemo, both stores, topology, view
               flags, grid pitch, and whether nemo-grid-compensator is running.
               Exits 1 when this machine cannot be managed.
   --list      list the profiles saved in the state directory.
+  --save      save the current arrangement under this display topology.
+              Refuses to replace an existing profile; --force keeps the old one
+              as icons.prev first.
+  --snapshot  save without the overwrite guard. The watcher uses this.
+  --restore   put the saved arrangement back, in grid cells when the geometry
+              changed. Snapshots the current arrangement first, so --undo works.
+  --undo      put back the arrangement from before the last --restore.
+  --dry-run   with --restore or --undo: print every write, perform none.
+  --force     with --save: replace the profile, keeping one generation.
   --version   print the version.
   --help      print this.
+
+  Every writing verb needs nemo-icon-view-auto-layout=false on every
+  [desktop-monitor-N] group, and stops nemo-desktop while it writes.
 
 Exit codes
   0  ok
   1  cannot be managed here: Wayland, no Nemo, no gio, or auto-layout on
   2  bad invocation
-  3  unknown or near-miss topology
+  3  no profile for this topology, or nothing to undo
   4  another instance holds the lock
   5  refusing to overwrite a profile
-  6  the desktop did not exit
-  7  a write did not verify
+  6  the desktop did not stop, or did not come back
+  7  a write did not read back
 
 Environment
   NEMO_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-layouts)
@@ -83,23 +131,13 @@ desktop_dir() {
 # Sorted conn=WxH pairs. Offsets are deliberately excluded: they move with
 # panels and scaling, and a one-pixel change must not invent a new topology.
 topology_key() {
-    local line conn res
-    local -a parts=()
-
-    command -v xrandr >/dev/null 2>&1 || return 1
-    while IFS= read -r line; do
-        case $line in
-            *' connected '*)
-                conn=${line%% *}
-                res=$(printf '%s\n' "$line" |
-                    sed -n 's/^[^ ]* connected \(primary \)\{0,1\}\([0-9][0-9]*x[0-9][0-9]*\).*/\2/p')
-                if [ -n "$res" ]; then parts+=("$conn=$res"); fi
-                ;;
-        esac
-    done < <(xrandr --query 2>/dev/null)
-
-    if [ "${#parts[@]}" -eq 0 ]; then return 1; fi
-    printf '%s\n' "${parts[@]}" | sort | paste -sd+ -
+    local conn wh out=''
+    while read -r conn wh; do
+        [ -n "${conn:-}" ] || continue
+        out="$out$conn=$wh"$'\n'
+    done < <(outputs)
+    [ -n "$out" ] || return 1
+    printf '%s' "$out" | sort | paste -sd+ -
 }
 
 # section<TAB>key<TAB>value, comments skipped, no opinion about content.
@@ -280,7 +318,7 @@ run_check() {
 }
 
 run_list() {
-    local sd dir key count n
+    local sd dir key n tok nconn
     sd=$(state_dir)
     n=0
     if [ -d "$sd/profiles" ]; then
@@ -289,16 +327,510 @@ run_list() {
             n=$((n + 1))
             key=$(cat "$dir/topology" 2>/dev/null || true)
             if [ -z "${key:-}" ]; then key=$(basename "$dir"); fi
-            count=$(tr -cd '\000' <"$dir/icons" 2>/dev/null | wc -c)
-            printf '  %-46s %s icons\n' "$key" "${count:-0}"
+            # Six NUL tokens per record, one m record per connector, icons are
+            # the rest. Counting NULs is the only way in: a name may hold a newline.
+            tok=$(tr -cd '\000' <"$dir/icons" 2>/dev/null | wc -c)
+            nconn=$(printf '%s\n' "$key" | tr '+' '\n' | wc -l)
+            printf '  %-46s %s icons\n' "$key" "$((tok / 6 - nconn))"
         done
     fi
     if [ "$n" -eq 0 ]; then say "no profiles in $sd/profiles"; fi
     return "$EX_OK"
 }
 
+# ---------------------------------------------------------------------------
+# The write path
+# ---------------------------------------------------------------------------
+
+# One line per connected output, in xrandr's order: "<connector> <WxH>". The
+# offset is dropped here: the index into this list is the monitor number Nemo
+# writes into metadata::monitor and into desktop-monitor-N.
+outputs() {
+    command -v xrandr >/dev/null 2>&1 || return 1
+    xrandr --query 2>/dev/null | awk '
+        / connected / {
+            for (i = 2; i <= NF; i++)
+                if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/) {
+                    split($i, g, "+")
+                    print $1, g[1]
+                    break
+                }
+        }'
+}
+
+load_outputs() {
+    local conn wh
+    OUT_N=0
+    OUT_CONN=()
+    OUT_W=()
+    OUT_H=()
+    while read -r conn wh; do
+        [ -n "${conn:-}" ] || continue
+        OUT_CONN+=("$conn")
+        OUT_W+=("${wh%x*}")
+        OUT_H+=("${wh#*x}")
+        OUT_N=$((OUT_N + 1))
+    done < <(outputs)
+    [ "$OUT_N" -gt 0 ]
+}
+
+# "<index> <W> <H>" for a connector, or nothing when it is not connected now.
+mon_of() {
+    local i=0
+    while [ "$i" -lt "${OUT_N:-0}" ]; do
+        if [ "${OUT_CONN[i]}" = "$1" ]; then
+            printf '%s %s %s' "$i" "${OUT_W[i]}" "${OUT_H[i]}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+pitch_now() { pitch_of "$(group_value "$1" "desktop-monitor-$2" desktop-grid-adjust)"; }
+
+# D4. A pixel holds only at the geometry that produced it, so a changed pitch
+# means the arrangement travels in cells: keep the icon's phase on the axis
+# (px % pitch — where its column starts), convert the cell index, and stay
+# inside the last whole cell that still fits on the monitor.
+map_pos() {
+    local px=$1 p_saved=$2 p_now=$3 limit=$4 off cell
+    if [ "$p_saved" -le 0 ] || [ "$p_now" -le 0 ] || [ "$p_saved" -eq "$p_now" ]; then
+        printf '%d' "$px"
+        return 0
+    fi
+    off=$((px % p_saved))
+    cell=$(((px - off) / p_saved))
+    px=$((off + cell * p_now))
+    if [ "$px" -gt "$limit" ]; then
+        px=$((off + ((limit - off) / p_now) * p_now))
+    fi
+    [ "$px" -ge 0 ] || px=$off
+    printf '%d' "$px"
+}
+
+gio_get() { gio info -a "$2" "$1" 2>/dev/null | sed -n "s/^[[:space:]]*$2: //p"; }
+
+# "<x>,<y> <monitor> <scale>" when the file has a stored position, else nothing.
+# One gio process per file: gio info takes a comma-separated attribute list.
+gio_pos() {
+    gio info -a 'metadata::nemo-icon-position,metadata::monitor,metadata::icon-scale' "$1" 2>/dev/null |
+        awk -F': ' '
+            $1 ~ /metadata::nemo-icon-position$/ { p = $2 }
+            $1 ~ /metadata::monitor$/ { m = $2 }
+            $1 ~ /metadata::icon-scale$/ { s = $2 }
+            END { if (p != "") printf "%s %s %s", p, (m == "" ? 0 : m), (s == "" ? 1 : s) }'
+}
+
+# A profile is one NUL-terminated token stream, six tokens to a record:
+#   m <index> <connector> <pitch_x> <pitch_y> <layout_ts>
+#   k <section> <x> <y> <monitor> <scale>
+#   f <path>    <x> <y> <monitor> <scale>
+# Monitor records come first so --restore resolves an icon in a single pass.
+# Every field is NUL-terminated because a name may hold a newline or a tab.
+capture() {
+    local kf dd i conn p ly ly_all=''
+    kf=$(keyfile_path)
+    dd=$(desktop_dir)
+
+    i=0
+    while [ "$i" -lt "${OUT_N:-0}" ]; do
+        conn=${OUT_CONN[i]}
+        p=$(pitch_now "$kf" "$i")
+        ly=$(group_value "$kf" "desktop-monitor-$i" nemo-icon-view-layout-timestamp)
+        printf 'm\0%s\0%s\0%s\0%s\0%s\0' "$i" "$conn" "${p%x*}" "${p#*x}" "${ly:-0}"
+        ly_all="$ly_all$i=${ly:-0} "
+        i=$((i + 1))
+    done
+
+    capture_keyfile "$kf" "$ly_all"
+    capture_files "$dd"
+}
+
+# Only sections Nemo itself still treats as current: a position older than its
+# monitor's layout stamp is history — an unmounted volume's old section, written
+# under some other geometry — and Nemo never re-stamps it because it is not an
+# icon in the container. 13 of the 22 sections on this machine are history.
+capture_keyfile() {  # keyfile, "0=<layout_ts> 1=<layout_ts> ..."
+    keyfile_pairs "$1" | awk -F'\t' -v ly="$2" '
+        BEGIN {
+            n = split(ly, a, " ")
+            for (i = 1; i <= n; i++) { split(a[i], b, "="); LY[b[1]] = b[2] }
+        }
+        $2 == "monitor" { mon[$1] = $3 }
+        $2 == "nemo-icon-position" { pos[$1] = $3 }
+        $2 == "nemo-icon-position-timestamp" { ts[$1] = $3 }
+        $2 == "icon-scale" { sc[$1] = $3 }
+        END {
+            for (s in pos) {
+                if (s ~ /^desktop-monitor-/) continue
+                m = (s in mon) ? mon[s] : ""
+                l = (m in LY) ? LY[m] : "0"
+                if (l + 0 > 0 && ts[s] != "" && ts[s] + 0 < l + 0) continue
+                if (split(pos[s], xy, ",") != 2) continue
+                printf "k\0%s\0%s\0%s\0%s\0%s\0", s, xy[1], xy[2], m, (s in sc) ? sc[s] : "1"
+            }
+        }'
+}
+
+capture_files() {  # desktop dir
+    local p pos mon sc
+    [ -d "$1" ] || return 1
+    while IFS= read -r -d '' p; do
+        read -r pos mon sc <<<"$(gio_pos "$p")"
+        [ -n "${pos:-}" ] || continue
+        printf 'f\0%s\0%s\0%s\0%s\0%s\0' "$p" "${pos%%,*}" "${pos#*,}" "${mon:-0}" "${sc:-1}"
+    done < <(find "$1" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+}
+
+# D3: a topology key over 180 characters becomes a sha1 directory name; the
+# readable key still lives in <dir>/topology, which is what --list prints.
+profile_dir() {
+    local key=$1
+    if [ "${#key}" -gt 180 ]; then
+        key=$(printf '%s' "$key" | sha1sum | cut -c1-40)
+    fi
+    printf '%s/profiles/%s' "$(state_dir)" "$key"
+}
+
+# One writer at a time, held across the whole stop-write-start sequence.
+take_lock() {
+    local sd
+    sd=$(state_dir)
+    mkdir -p "$sd" || { err "cannot create $sd"; return 1; }
+    exec 9>>"$sd/lock" || return 1
+    flock -n 9 || { err "another instance holds $sd/lock"; return 1; }
+}
+
+# D10's undo source, plus a byte copy of the keyfile as a last resort.
+snapshot_to() {
+    local dir=$1 kf
+    kf=$(keyfile_path)
+    mkdir -p "$dir" || return 1
+    capture >"$dir/icons.tmp" || { rm -f "$dir/icons.tmp"; return 1; }
+    mv -f "$dir/icons.tmp" "$dir/icons" || return 1
+    printf '%s\n' "$(topology_key)" >"$dir/topology" || return 1
+    cp -f "$kf" "$dir/desktop-metadata"
+}
+
+# Rewrites only the sections named in the control file, and drops
+# nemo-icon-view-layout-timestamp from every group on the way past. That
+# deletion is the gate: with no layout timestamp Nemo honours every stored
+# position, specials included (docs/timestamp-gate.md). Comments, ordering and
+# every section the profile does not mention come out byte for byte.
+# The control file's first line is "@" so it is never empty: an empty first file
+# makes FNR == NR eat the keyfile's first line.
+keyfile_apply() {  # ctl, keyfile
+    awk -F'\t' '
+        FNR == NR { if ($0 != "@") { want[$1] = $2; mon[$1] = $3; scale[$1] = $4; order[++n] = $1 } next }
+        /^\[/ {
+            flush()
+            sec = substr($0, 2, length($0) - 2)
+            seen[sec] = 1
+            print
+            next
+        }
+        /^nemo-icon-view-layout-timestamp=/ { next }
+        (sec in want) && /^nemo-icon-position=/ { print "nemo-icon-position=" want[sec]; did_pos[sec] = 1; next }
+        (sec in want) && /^monitor=/ { print "monitor=" mon[sec]; did_mon[sec] = 1; next }
+        (sec in want) && /^icon-scale=/ { print "icon-scale=" scale[sec]; did_scale[sec] = 1; next }
+        { print }
+        END {
+            flush()
+            for (i = 1; i <= n; i++) {
+                s = order[i]
+                if (s in seen) continue
+                print "[" s "]"
+                print "nemo-icon-position=" want[s]
+                print "monitor=" mon[s]
+                print "icon-scale=" scale[s]
+            }
+        }
+        function flush() {
+            if (sec == "" || !(sec in want)) return
+            if (!(sec in did_pos)) print "nemo-icon-position=" want[sec]
+            if (!(sec in did_mon)) print "monitor=" mon[sec]
+            if (!(sec in did_scale)) print "icon-scale=" scale[sec]
+        }
+    ' "$1" "$2"
+}
+
+desktop_running() { pgrep -x nemo-desktop >/dev/null 2>&1; }
+
+# P0 saw the toggle take 0-1 s. 100 x 100 ms each way: a timeout beats an
+# unbounded wait, and nothing is spawned — Cinnamon owns the lifecycle.
+desktop_wait() {
+    local i=0
+    while [ "$i" -lt 100 ]; do
+        if [ "$1" = gone ]; then
+            desktop_running || return 0
+        else
+            desktop_running && return 0
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+desktop_stop() {
+    gsettings set org.nemo.desktop show-desktop-icons false || return 1
+    desktop_wait gone
+}
+
+desktop_start() {
+    gsettings set org.nemo.desktop show-desktop-icons true || return 1
+    desktop_wait up
+}
+
+# D9: without auto-layout off on every monitor, Nemo recomputes every slot and
+# overwrites whatever was stored, so a restore would silently do nothing and a
+# save would capture Nemo's own re-gridding.
+manageable() {
+    local kf g groups
+    if [ "${BASH_VERSINFO[0]}" -lt 4 ] ||
+        { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+        err 'bash 4.4 or newer is required (mapfile -d)'
+        return 1
+    fi
+    [ "${XDG_SESSION_TYPE:-}" = x11 ] || { err 'this tool is X11 only'; return 1; }
+    for g in nemo gio gsettings pgrep flock; do
+        command -v "$g" >/dev/null 2>&1 || { err "$g is not in PATH"; return 1; }
+    done
+    kf=$(keyfile_path)
+    [ -r "$kf" ] || { err "cannot read $kf"; return 1; }
+    groups=$(monitor_groups "$kf")
+    [ -n "$groups" ] || { err "no [desktop-monitor-N] group in $kf"; return 1; }
+    while IFS= read -r g; do
+        [ -n "$g" ] || continue
+        case $(group_value "$kf" "$g" nemo-icon-view-auto-layout | tr '[:upper:]' '[:lower:]') in
+            false) ;;
+            *) err "$g has auto-arrange on: turn it off in the desktop's context menu" && return 1 ;;
+        esac
+    done <<<"$groups"
+    load_outputs || { err 'xrandr reported no connected output'; return 1; }
+}
+
+conns_only() { printf '%s' "$1" | tr '+' '\n' | sed 's/=.*//' | sort | paste -sd+ -; }
+
+# D5: never guess, and never write a default layout that is indistinguishable
+# from data loss. Name what does exist, including the near miss.
+list_available() {
+    local cur=$1 d key n=0
+    if [ ! -d "$(state_dir)/profiles" ]; then
+        say '  no profiles saved yet'
+        return 0
+    fi
+    say 'profiles that do exist:'
+    for d in "$(state_dir)"/profiles/*/; do
+        [ -d "$d" ] || continue
+        n=$((n + 1))
+        key=$(cat "$d/topology" 2>/dev/null || true)
+        if [ -z "${key:-}" ]; then key=$(basename "$d"); fi
+        say "  $key"
+        if [ "$(conns_only "$key")" = "$(conns_only "$cur")" ]; then
+            say '    ^ same connectors, different resolution: near miss, not a match'
+        fi
+    done
+    if [ "$n" -eq 0 ]; then say '  no profiles saved yet'; fi
+}
+
+# A restore that is not read back is a wish.
+verify_writes() {
+    local kf sec pos mon sc cur bad=0 i=0
+    kf=$(keyfile_path)
+    while IFS=$'\t' read -r sec pos mon sc; do
+        [ -n "$sec" ] || continue
+        cur=$(group_value "$kf" "$sec" nemo-icon-position)
+        if [ "$cur" != "$pos" ]; then err "read back [$sec] nemo-icon-position=$cur, wrote $pos"; bad=$((bad + 1)); fi
+        cur=$(group_value "$kf" "$sec" monitor)
+        if [ "$cur" != "$mon" ]; then err "read back [$sec] monitor=$cur, wrote $mon"; bad=$((bad + 1)); fi
+    done < <(awk -F'\t' 'NR > 1' "$CTL")
+    while [ "$i" -lt "${#GV[@]}" ]; do
+        cur=$(gio_get "${GV[i]}" metadata::nemo-icon-position)
+        if [ "$cur" != "${GV[i + 3]}" ]; then
+            err "read back ${GV[i]}: nemo-icon-position=$cur, wrote ${GV[i + 3]}"
+            bad=$((bad + 1))
+        fi
+        i=$((i + 4))
+    done
+    [ "$bad" -eq 0 ]
+}
+
+# Stop, write, read back, start.
+apply_dir() {  # dir, label
+    local kf i=0 kind name sx sy mon sc conn ci w h nb nx ny kk=0 nf=0 skipped=0 out
+    local -A M_CONN=() M_PX=() M_PY=()
+    local -a tok=() ctl=()
+
+    kf=$(keyfile_path)
+    GV=()
+    mapfile -d '' -t tok <"$1/icons" || { err "cannot read $1/icons"; return 1; }
+
+    while [ "$i" -lt "${#tok[@]}" ]; do
+        kind=${tok[i]}
+        case $kind in
+            m)
+                M_CONN[${tok[i + 1]}]=${tok[i + 2]}
+                M_PX[${tok[i + 1]}]=${tok[i + 3]}
+                M_PY[${tok[i + 1]}]=${tok[i + 4]}
+                i=$((i + 6))
+                continue
+                ;;
+            k | f) ;;
+            *) err "bad record in $1/icons: ${kind:-<empty>}"; return 1 ;;
+        esac
+
+        name=${tok[i + 1]}
+        sx=${tok[i + 2]}
+        sy=${tok[i + 3]}
+        mon=${tok[i + 4]}
+        sc=${tok[i + 5]}
+        i=$((i + 6))
+
+        conn=${M_CONN[$mon]:-}
+        if [ -z "$conn" ] || ! out=$(mon_of "$conn"); then
+            say "  skip ${name}: ${conn:-monitor $mon} is not connected"
+            skipped=$((skipped + 1))
+            continue
+        fi
+        read -r ci w h <<<"$out"
+        nb=$(pitch_now "$kf" "$ci")
+        nx=$(map_pos "$sx" "${M_PX[$mon]:-0}" "${nb%x*}" "$((w - ${nb%x*}))")
+        ny=$(map_pos "$sy" "${M_PY[$mon]:-0}" "${nb#*x}" "$((h - ${nb#*x*}))")
+
+        if [ "$kind" = k ]; then
+            ctl+=("$(printf '%s\t%s,%s\t%s\t%s' "$name" "$nx" "$ny" "$ci" "${sc:-1}")")
+            kk=$((kk + 1))
+        else
+            GV+=("$name" "$ci" "${sc:-1}" "$nx,$ny")
+            nf=$((nf + 1))
+        fi
+    done
+
+    say "profile:  $2 — $(cat "$1/topology" 2>/dev/null), $kk keyfile + $nf file icons, $skipped skipped"
+
+    if [ "$DRY" -eq 1 ]; then
+        say "would write $((kk + nf)) icons:"
+        for c in ${ctl[@]+"${ctl[@]}"}; do
+            IFS=$'\t' read -r nm cpos cmon csc <<<"$c"
+            printf '  keyfile [%s] nemo-icon-position=%s monitor=%s icon-scale=%s\n' \
+                "$nm" "$cpos" "$cmon" "$csc"
+        done
+        i=0
+        while [ "$i" -lt "${#GV[@]}" ]; do
+            printf '  gio %s nemo-icon-position=%s monitor=%s icon-scale=%s\n' \
+                "${GV[i]}" "${GV[i + 3]}" "${GV[i + 1]}" "${GV[i + 2]}"
+            i=$((i + 4))
+        done
+        say '  keyfile: drop nemo-icon-view-layout-timestamp from every group (the gate)'
+        return "$EX_OK"
+    fi
+
+    CTL=$(mktemp "${TMPDIR:-/tmp}/nemo-layouts.XXXXXX") || { err 'mktemp failed'; return 1; }
+    printf '@\n' >"$CTL"
+    [ "${#ctl[@]}" -eq 0 ] || printf '%s\n' "${ctl[@]}" >>"$CTL"
+
+    desktop_stop || { err 'nemo-desktop did not stop; nothing was written'; return "$EX_NOSTOP"; }
+    RESTART=1
+
+    if ! keyfile_apply "$CTL" "$kf" >"$kf.nemo-layouts.tmp"; then
+        rm -f "$kf.nemo-layouts.tmp"
+        err "the keyfile rewrite failed; $kf is untouched"
+        return 1
+    fi
+    if ! mv -f "$kf.nemo-layouts.tmp" "$kf"; then
+        rm -f "$kf.nemo-layouts.tmp"
+        err "cannot replace $kf"
+        return 1
+    fi
+
+    i=0
+    while [ "$i" -lt "${#GV[@]}" ]; do
+        if ! gio set -t string "${GV[i]}" metadata::nemo-icon-position "${GV[i + 3]}" ||
+            ! gio set -t string "${GV[i]}" metadata::monitor "${GV[i + 1]}" ||
+            ! gio set -t string "${GV[i]}" metadata::icon-scale "${GV[i + 2]}"; then
+            err "gio set failed for ${GV[i]}"
+            return 1
+        fi
+        i=$((i + 4))
+    done
+
+    verify_writes || return "$EX_VERIFY"
+
+    desktop_start || { err 'nemo-desktop did not come back'; return "$EX_NOSTOP"; }
+    RESTART=0
+    say "restored $2: $kk keyfile + $nf file icons${skipped:+, $skipped skipped}"
+}
+
+run_save() {  # save | snapshot
+    local mode=$1 key dir tok
+    manageable || return "$EX_NA"
+    key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
+    dir=$(profile_dir "$key")
+    take_lock || return "$EX_LOCK"
+
+    if [ "$mode" = save ] && [ -f "$dir/icons" ] && [ "$FORCE" -eq 0 ]; then
+        err "a profile for $key already exists: --force replaces it"
+        return "$EX_EXISTS"
+    fi
+    mkdir -p "$dir" || { err "cannot create $dir"; return 1; }
+
+    if [ "$mode" = save ] && [ "$FORCE" -eq 1 ] && [ -f "$dir/icons" ]; then
+        if ! cp -f "$dir/icons" "$dir/icons.prev" || ! cp -f "$dir/topology" "$dir/topology.prev"; then
+            err "cannot keep the previous profile in $dir"
+            return 1
+        fi
+    fi
+
+    if ! capture >"$dir/icons.tmp"; then
+        rm -f "$dir/icons.tmp"
+        err 'could not read the current layout'
+        return 1
+    fi
+    mv -f "$dir/icons.tmp" "$dir/icons" || return 1
+    printf '%s\n' "$key" >"$dir/topology" || return 1
+
+    tok=$(tr -cd '\000' <"$dir/icons" | wc -c)
+    say "saved $((tok / 6 - OUT_N)) icons for $key"
+    say "  $dir"
+}
+
+run_apply() {  # restore | undo
+    local verb=$1 sd key dir
+    sd=$(state_dir)
+    manageable || return "$EX_NA"
+
+    if [ "$verb" = restore ]; then
+        key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
+        dir=$(profile_dir "$key")
+        if [ ! -f "$dir/icons" ]; then
+            err "no profile for $key"
+            list_available "$key"
+            return "$EX_TOPO"
+        fi
+    else
+        dir="$sd/pre-restore"
+        if [ ! -f "$dir/icons" ]; then
+            err 'nothing to undo: no restore has run since the state directory was created'
+            return "$EX_TOPO"
+        fi
+    fi
+
+    # A dry run reads only: no lock file, no state directory, no snapshot.
+    if [ "$DRY" -eq 0 ]; then
+        take_lock || return "$EX_LOCK"
+    fi
+
+    if [ "$verb" = restore ] && [ "$DRY" -eq 0 ]; then
+        snapshot_to "$sd/pre-restore" || { err 'could not snapshot the current layout'; return 1; }
+    fi
+
+    apply_dir "$dir" "$verb"
+}
+
 main() {
-    local mode=help
+    local mode=''
 
     if [ $# -eq 0 ]; then
         usage >&2
@@ -309,6 +841,9 @@ main() {
         case $1 in
             --check) mode=check ;;
             --list) mode=list ;;
+            --save | --snapshot | --restore | --undo) mode=${1#--} ;;
+            --dry-run) DRY=1 ;;
+            --force) FORCE=1 ;;
             --version | -V) mode=version ;;
             --help | -h) mode=help ;;
             -*)
@@ -326,8 +861,28 @@ main() {
     done
 
     case $mode in
+        '')
+            usage >&2
+            return "$EX_USAGE"
+            ;;
+    esac
+
+    if [ "$DRY" -eq 1 ] && [ "$mode" != restore ] && [ "$mode" != undo ]; then
+        err '--dry-run only makes sense with --restore or --undo'
+        return "$EX_USAGE"
+    fi
+    if [ "$FORCE" -eq 1 ] && [ "$mode" != save ]; then
+        err '--force only makes sense with --save'
+        return "$EX_USAGE"
+    fi
+
+    case $mode in
         check) run_check ;;
         list) run_list ;;
+        save) run_save save ;;
+        snapshot) run_save snapshot ;;
+        restore) run_apply restore ;;
+        undo) run_apply undo ;;
         version) say "$PROG $VERSION" ;;
         help) usage ;;
     esac

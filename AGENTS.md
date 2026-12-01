@@ -20,9 +20,18 @@ that supplies stub `nemo` and `xrandr`. Tests must never read the real
 
 ## Invariants — violating any of these is a bug, not a style choice
 
-**Read-only until P2.** `--check` and `--list` must not create, modify or delete
-anything, including the state directory. A user must be able to run them
-without thinking.
+**Read-only verbs never write.** `--check`, `--list`, `--version`, `--help` and
+`--dry-run` must not create, modify or delete anything: not the keyfile, not
+gvfs, not the state directory, not even the lock file. `--dry-run` takes no lock
+and makes no temp file. A user must be able to run them without thinking.
+
+**One write path.** Every writing verb stops `nemo-desktop`, writes both stores,
+reads the writes back, and starts it again. Never write with the desktop running:
+it re-stamps and re-lays as it loads. The `EXIT` trap is the only thing allowed to
+restart it, and it must, on every path — including a failed write.
+
+**The lock spans stop-write-start,** not just the write. `--save` takes it too,
+because a save that runs while a restore is writing captures half of each.
 
 **DO NOT add `set -e`.** Most probes are expected to fail on a machine that is
 not running Nemo, and `--check` exists to report which one failed. `set -u` and
@@ -70,3 +79,42 @@ replaced.
 
 `--list` counts records by counting NUL bytes, because profiles are
 NUL-delimited so that filenames with newlines or tabs survive.
+
+## The profile format
+
+One NUL-terminated token stream, six tokens to a record, `m` records first:
+
+```
+m <index> <connector> <pitch_x> <pitch_y> <layout_ts>
+k <section> <x> <y> <monitor> <scale>     keyfile section
+f <path>    <x> <y> <monitor> <scale>     real file, lives in gvfs metadata
+```
+
+Monitor records come first so `--restore` resolves an icon in a single pass. Every
+*field* is NUL-terminated, not just every record: a name may hold a newline, a tab
+or a `|` (one file on this desktop has a `|` in its name). `mapfile -d ''` is the
+only reader.
+
+`metadata::*` attributes are **all strings**, `metadata::monitor` included. Write
+each with `gio set -t string`; a `uint32` write changes the type Nemo reads back.
+
+Monitor identity in a profile is the connector, resolved to Nemo's monitor index at
+restore time, because the index renumbers when outputs come and go. `xrandr`'s
+order is the index order. An icon whose connector is gone is skipped and named.
+
+`capture` applies the same staleness filter as `--check`: a section whose position
+timestamp predates its monitor's layout timestamp is history Nemo would ignore, and
+restoring it would put a year of unmounted volumes back on the desktop.
+
+`map_pos` recovers the grid phase as `px % pitch` rather than assuming an origin,
+so a resolution change moves icons by whole cells and keeps their column offsets.
+At an unchanged pitch it returns the pixel untouched — P0 showed Nemo honours an
+off-grid position verbatim once the layout key is gone.
+
+`keyfile_apply` reads a control file whose first line is `@`, so the first file is
+never empty: with an empty first file the classic `FNR == NR` two-file idiom eats
+the keyfile's first line.
+
+One `gio` process per file (`gio info` takes a comma-separated attribute list), and
+three `gio set` per file written. 24 icons is ~1 s; 5,000 would be minutes. That
+limit is in `PLAN.md`, not a surprise to be discovered later.

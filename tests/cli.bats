@@ -1,8 +1,10 @@
 #!/usr/bin/env bats
 #
 # Tests for the parts of nemo-layouts that can be exercised without a desktop.
-# A fake PATH supplies nemo and xrandr, so every probe is driven from a fixture
-# rather than from whatever this machine happens to be running.
+# A fake PATH supplies nemo, xrandr, gio, gsettings and pgrep, so every probe is
+# driven from a fixture rather than from whatever this machine happens to be
+# running. Nothing here touches the real keyfile, the real gvfs store or the
+# real desktop.
 
 setup() {
     NL="${BATS_TEST_DIRNAME}/../nemo-layouts"
@@ -12,15 +14,23 @@ setup() {
     export NEMO_LAYOUTS_CONFIG="$FIX/nemo"
     export NEMO_LAYOUTS_DESKTOP="$FIX/desktop"
     export XDG_DATA_HOME="$FIX/data"
+    export XDG_STATE_HOME="$FIX/xdg-state"
     export XDG_SESSION_TYPE=x11
+    export GIO_STORE="$FIX/gvfs"
+    export GSETTINGS_STATE="$FIX/gsettings.state"
 
-    mkdir -p "$NEMO_LAYOUTS_CONFIG" "$NEMO_LAYOUTS_DESKTOP" "$XDG_DATA_HOME/gvfs-metadata"
+    P="$NEMO_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050"
+
+    mkdir -p "$NEMO_LAYOUTS_CONFIG" "$NEMO_LAYOUTS_DESKTOP" \
+        "$XDG_DATA_HOME/gvfs-metadata" "$GIO_STORE"
+    printf "'true'\n" >"$GSETTINGS_STATE"
     write_keyfile
     write_bin
 }
 
 write_keyfile() {
-    cat > "$NEMO_LAYOUTS_CONFIG/desktop-metadata" <<'EOF'
+    cat >"$NEMO_LAYOUTS_CONFIG/desktop-metadata" <<'EOF'
+# keep me: a comment must survive every write
 [desktop-monitor-0]
 nemo-icon-view-keep-aligned=true
 nemo-icon-view-auto-layout=false
@@ -28,12 +38,12 @@ nemo-icon-view-layout-timestamp=1796107417
 desktop-grid-adjust=98;92;
 
 [home]
-nemo-icon-position=46,14
+nemo-icon-position=46,198
 nemo-icon-position-timestamp=1796107417
 monitor=0
 
 [trash]
-nemo-icon-position=46,106
+nemo-icon-position=46,14
 nemo-icon-position-timestamp=1796107417
 monitor=0
 
@@ -49,14 +59,52 @@ nemo-icon-view-layout-timestamp=1796107417
 EOF
 }
 
+get_kf() {  # section, key
+    awk -v s="$1" -v k="$2" '
+        /^\[/ { sec = substr($0, 2, length($0) - 2) }
+        sec == s && index($0, k "=") == 1 { print substr($0, length(k) + 2) }
+    ' "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+}
+
+set_kf() {  # section, key, value
+    awk -v s="$1" -v k="$2" -v v="$3" '
+        /^\[/ { sec = substr($0, 2, length($0) - 2) }
+        sec == s && index($0, k "=") == 1 { print k "=" v; next }
+        { print }
+    ' "$NEMO_LAYOUTS_CONFIG/desktop-metadata" >"$FIX/kf.tmp"
+    mv "$FIX/kf.tmp" "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+}
+
+store_key() { printf '%s' "$1" | tr '/' '%'; }
+
+put_store() {  # path, attribute, value
+    local f="$GIO_STORE/$(store_key "$1")"
+    mkdir -p "$GIO_STORE"
+    [ -f "$f" ] || : >"$f"
+    awk -v k="$2" '$1 != k' "$f" >"$f.tmp"
+    printf '%s %s\n' "$2" "$3" >>"$f.tmp"
+    mv "$f.tmp" "$f"
+}
+
+get_store() { sed -n "s/^$2 //p" "$GIO_STORE/$(store_key "$1")" 2>/dev/null || true; }
+
+# A profile written by hand: the token stream --restore reads.
+make_profile() {  # dir, then six tokens per record
+    local dir=$1
+    shift
+    mkdir -p "$dir"
+    printf '%s\0' "$@" >"$dir/icons"
+    printf 'hand-written\n' >"$dir/topology"
+}
+
 write_bin() {
     PH="$FIX/bin"
     mkdir -p "$PH"
-    cat > "$PH/nemo" <<'EOF'
+    cat >"$PH/nemo" <<'EOF'
 #!/bin/sh
 echo "nemo 6.6.3"
 EOF
-    cat > "$PH/xrandr" <<'EOF'
+    cat >"$PH/xrandr" <<'EOF'
 #!/bin/sh
 cat <<'OUT'
 Screen 0: minimum 8 x 8, current 3600 x 1080, maximum 32767 x 32767
@@ -67,7 +115,66 @@ eDP-1-1 connected 1680x1050+1920+0 (normal left inverted right x axis y axis) 34
 DP-1 disconnected (normal left inverted right x axis y axis)
 OUT
 EOF
-    chmod +x "$PH/nemo" "$PH/xrandr"
+    cat >"$PH/gio" <<'EOF'
+#!/usr/bin/env bash
+# Enough of gio for the tests: info -a ATTRS... PATH, set -t TYPE PATH ATTR VALUE.
+store=${GIO_STORE:?}
+key=$(printf '%s' "$1" | tr '/' '%')
+case $1 in
+    info)
+        shift
+        attrs=''
+        path=''
+        while [ $# -gt 0 ]; do
+            case $1 in
+                -a) attrs=$2; shift 2 ;;
+                *) path=$1; shift ;;
+            esac
+        done
+        key=$(printf '%s' "$path" | tr '/' '%')
+        printf 'attributes:\n'
+        [ -f "$store/$key" ] || exit 0
+        for a in ${attrs//,/ }; do
+            v=$(sed -n "s/^$a //p" "$store/$key")
+            [ -n "$v" ] && printf '  %s: %s\n' "$a" "$v"
+        done
+        ;;
+    set)
+        shift
+        type=''
+        while [ $# -gt 0 ]; do
+            case $1 in
+                -t) type=$2; shift 2 ;;
+                *) break ;;
+            esac
+        done
+        key=$(printf '%s' "$1" | tr '/' '%')
+        [ -f "$store/$key" ] || : >"$store/$key"
+        awk -v k="$2" '$1 != k' "$store/$key" >"$store/$key.tmp"
+        if [ "$type" = unset ]; then
+            mv "$store/$key.tmp" "$store/$key"
+        else
+            printf '%s %s\n' "$2" "$3" >>"$store/$key.tmp"
+            mv "$store/$key.tmp" "$store/$key"
+        fi
+        ;;
+esac
+EOF
+    cat >"$PH/gsettings" <<'EOF'
+#!/bin/sh
+# org.nemo.desktop show-desktop-icons is the only key anything here touches
+case $1 in
+    get) cat "${GSETTINGS_STATE:?}" 2>/dev/null || echo "'true'" ;;
+    set) printf "'%s'\n" "$4" >"${GSETTINGS_STATE:?}" ;;
+esac
+EOF
+    cat >"$PH/pgrep" <<'EOF'
+#!/bin/sh
+# nemo-desktop runs exactly when show-desktop-icons is true
+[ "$(tr -d "'" <"${GSETTINGS_STATE:?}" 2>/dev/null)" = true ] || exit 1
+echo 4242
+EOF
+    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep"
     PATH="$PH:$PATH"
 }
 
@@ -88,11 +195,15 @@ EOF
     [[ "$output" == "nemo-layouts "* ]]
 }
 
-@test "--help exits 0 and lists the verbs and exit codes" {
+@test "--help exits 0 and lists the verbs, the flags and the exit codes" {
     run "$NL" --help
     [ "$status" -eq 0 ]
     [[ "$output" == *"--check"* ]]
     [[ "$output" == *"--list"* ]]
+    [[ "$output" == *"--save"* ]]
+    [[ "$output" == *"--restore"* ]]
+    [[ "$output" == *"--undo"* ]]
+    [[ "$output" == *"--dry-run"* ]]
     [[ "$output" == *"Exit codes"* ]]
 }
 
@@ -106,6 +217,18 @@ EOF
     run "$NL" --definitely-not-an-option
     [ "$status" -eq 2 ]
     [[ "$output" == *"unknown option"* ]]
+}
+
+@test "--dry-run without a verb that can dry-run is a usage error" {
+    run "$NL" --save --dry-run
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--dry-run only makes sense"* ]]
+}
+
+@test "--force without --save is a usage error" {
+    run "$NL" --restore --force
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--force only makes sense"* ]]
 }
 
 @test "--check is ready against the fixture" {
@@ -132,7 +255,7 @@ EOF
 }
 
 @test "--check fails when nemo cannot report a version" {
-    printf '#!/bin/sh\nexit 1\n' > "$FIX/bin/nemo"
+    printf '#!/bin/sh\nexit 1\n' >"$FIX/bin/nemo"
     chmod +x "$FIX/bin/nemo"
     run "$NL" --check
     [ "$status" -eq 1 ]
@@ -140,7 +263,7 @@ EOF
 }
 
 @test "--check fails when xrandr reports nothing connected" {
-    printf '#!/bin/sh\nexit 0\n' > "$FIX/bin/xrandr"
+    printf '#!/bin/sh\nexit 0\n' >"$FIX/bin/xrandr"
     chmod +x "$FIX/bin/xrandr"
     run "$NL" --check
     [ "$status" -eq 1 ]
@@ -180,4 +303,209 @@ EOF
     run "$NL" --list
     [ "$status" -eq 0 ]
     [[ "$output" == *"no profiles"* ]]
+}
+
+@test "--save writes a profile and reports where" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"saved 2 icons for HDMI-0=1920x1080+eDP-1-1=1680x1050"* ]]
+    [ -f "$P/icons" ]
+    [ -f "$P/topology" ]
+    [ "$(cat "$P/topology")" = "HDMI-0=1920x1080+eDP-1-1=1680x1050" ]
+}
+
+@test "--save leaves out the stale volume section Nemo ignores" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    run tr -d '\000' <"$P/icons"
+    [[ "$output" != *"Old Stick.volume"* ]]
+    [[ "$output" == *"home"* ]]
+}
+
+@test "--list counts icons, not the monitor records" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    run "$NL" --list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2 icons"* ]]
+}
+
+@test "--save refuses to replace a profile without --force, and keeps one generation with it" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    run "$NL" --save
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"already exists"* ]]
+    run "$NL" --save --force
+    [ "$status" -eq 0 ]
+    [ -f "$P/icons.prev" ]
+    [ -f "$P/topology.prev" ]
+}
+
+@test "--snapshot overwrites without the guard" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    run "$NL" --snapshot
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"saved 2 icons"* ]]
+    [ ! -f "$P/icons.prev" ]
+}
+
+@test "--save refuses when auto-arrange is on, and writes nothing" {
+    sed -i 's/^nemo-icon-view-auto-layout=false$/nemo-icon-view-auto-layout=true/' \
+        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    run "$NL" --save
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"auto-arrange"* ]]
+    [ ! -d "$NEMO_LAYOUTS_STATE" ]
+}
+
+@test "--restore --dry-run writes nothing and shows every write" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    before_kf=$(sha1sum <"$NEMO_LAYOUTS_CONFIG/desktop-metadata")
+    before_store=$(cat "$GIO_STORE"/* 2>/dev/null || true)
+    run "$NL" --restore --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would write 2 icons"* ]]
+    [[ "$output" == *"keyfile [home] nemo-icon-position=46,198 monitor=0"* ]]
+    [[ "$output" == *"drop nemo-icon-view-layout-timestamp"* ]]
+    [ "$(sha1sum <"$NEMO_LAYOUTS_CONFIG/desktop-metadata")" = "$before_kf" ]
+    [ "$(cat "$GIO_STORE"/* 2>/dev/null || true)" = "$before_store" ]
+}
+
+@test "--restore --dry-run does not create the state directory" {
+    [ ! -d "$NEMO_LAYOUTS_STATE" ]
+    run "$NL" --restore --dry-run
+    [ "$status" -eq 3 ]
+    [ ! -d "$NEMO_LAYOUTS_STATE" ]
+}
+
+@test "--restore writes both stores back and drops the layout timestamp" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    set_kf home nemo-icon-position 999,999
+    set_kf home monitor 1
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"restored restore"* ]]
+    [ "$(get_kf home nemo-icon-position)" = "46,198" ]
+    [ "$(get_kf home monitor)" = "0" ]
+    [ "$(get_kf trash nemo-icon-position)" = "46,14" ]
+    ! grep -q '^nemo-icon-view-layout-timestamp=' "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    [ "$(cat "$GSETTINGS_STATE")" = "'true'" ]
+}
+
+@test "--restore keeps the comment, the view flags and the sections it was not asked about" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    grep -qx '# keep me: a comment must survive every write' \
+        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    [ "$(get_kf desktop-monitor-0 desktop-grid-adjust)" = "98;92;" ]
+    [ "$(get_kf desktop-monitor-0 nemo-icon-view-auto-layout)" = "false" ]
+    [ "$(get_kf 'Old Stick.volume' nemo-icon-position)" = "46,478" ]
+}
+
+@test "at an unchanged pitch an off-grid pixel comes back verbatim" {
+    make_profile "$P" m 0 HDMI-0 127 92 1796107417 k home 1570 383 0 1
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "1570,383" ]
+}
+
+@test "a position past the new grid is clamped into the last whole cell, not dropped" {
+    # pitch goes 130x100 -> 260x200; y=900 is cell 9, and 9 cells no longer fit
+    sed -i 's/^desktop-grid-adjust=98;92;$/desktop-grid-adjust=200;200;/' \
+        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    make_profile "$P" m 0 HDMI-0 130 100 1796107417 k home 46 900 0 1
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "46,800" ]
+}
+
+@test "an icon whose connector is gone is skipped and the rest are still written" {
+    make_profile "$P" m 0 DP-9 127 92 0 m 1 eDP-1-1 130 100 0 \
+        k home 46 198 0 1 k trash 46 14 1 1
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"skip home: DP-9 is not connected"* ]]
+    [ "$(get_kf trash nemo-icon-position)" = "46,14" ]
+    [ "$(get_kf trash monitor)" = "1" ]
+}
+
+@test "a section the keyfile has no group for is appended" {
+    make_profile "$P" m 0 HDMI-0 127 92 0 k 'New Stick.volume' 300 400 0 1
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_kf 'New Stick.volume' nemo-icon-position)" = "300,400" ]
+    [ "$(get_kf 'New Stick.volume' monitor)" = "0" ]
+}
+
+@test "a file icon round-trips through gvfs metadata" {
+    local note="$NEMO_LAYOUTS_DESKTOP/note.txt"
+    : >"$note"
+    put_store "$note" metadata::nemo-icon-position 100,200
+    put_store "$note" metadata::monitor 0
+
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"saved 3 icons"* ]]
+
+    put_store "$note" metadata::nemo-icon-position 10,10
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_store "$note" metadata::nemo-icon-position)" = "100,200" ]
+    [ "$(get_store "$note" metadata::monitor)" = "0" ]
+}
+
+@test "a file with no stored position is left alone" {
+    : >"$NEMO_LAYOUTS_DESKTOP/plain.txt"
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"saved 2 icons"* ]]
+}
+
+@test "--restore on an unknown topology exits 3 and names what does exist" {
+    mkdir -p "$NEMO_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050"
+    printf 'HDMI-0=2560x1440+eDP-1-1=1680x1050\n' \
+        >"$NEMO_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050/topology"
+
+    run "$NL" --restore
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"HDMI-0=2560x1440+eDP-1-1=1680x1050"* ]]
+    [[ "$output" == *"near miss"* ]]
+}
+
+@test "--restore refuses when another instance holds the lock" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    exec 9>>"$NEMO_LAYOUTS_STATE/lock"
+    flock -n 9
+    run "$NL" --restore
+    exec 9>&-
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"another instance holds"* ]]
+}
+
+@test "--undo goes back to the arrangement from before the last restore" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    set_kf home nemo-icon-position 300,300
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "46,198" ]
+
+    run "$NL" --undo
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "300,300" ]
+}
+
+@test "--undo with nothing to undo exits 3" {
+    run "$NL" --undo
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"nothing to undo"* ]]
 }
