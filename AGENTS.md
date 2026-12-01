@@ -1,0 +1,72 @@
+# AGENTS.md
+
+Single Bash script (`nemo-layouts`) that saves and restores Nemo desktop icon
+positions per display topology. No build step. User space, no root.
+
+## Commands
+
+```sh
+make check                        # shellcheck + bats — run before every commit
+make lint                         # shellcheck only
+make test                         # bats only
+./nemo-layouts --check            # dev copy
+make install                      # -> ~/.local/bin/nemo-layouts
+```
+
+Tests run against a fake `$HOME` built in `setup()`: `NEMO_LAYOUTS_STATE`,
+`NEMO_LAYOUTS_CONFIG`, `NEMO_LAYOUTS_DESKTOP`, `XDG_DATA_HOME`, and a `PATH`
+that supplies stub `nemo` and `xrandr`. Tests must never read the real
+`~/.config/nemo/desktop-metadata` or the real gvfs store.
+
+## Invariants — violating any of these is a bug, not a style choice
+
+**Read-only until P2.** `--check` and `--list` must not create, modify or delete
+anything, including the state directory. A user must be able to run them
+without thinking.
+
+**DO NOT add `set -e`.** Most probes are expected to fail on a machine that is
+not running Nemo, and `--check` exists to report which one failed. `set -u` and
+`pipefail` stay on. Do not paper over a failing probe with `|| true` — test it
+with `if !`.
+
+**Exit codes are API.** 0 ok, 1 cannot be managed here, 2 bad invocation,
+3 unknown or near-miss topology, 4 lock held, 5 refusing to overwrite,
+6 the desktop did not exit, 7 a write did not verify. Do not renumber.
+
+**The gate to honour a stored position is the absence of
+`nemo-icon-view-layout-timestamp`,** per `docs/timestamp-gate.md`. Deleting that
+key is per-restore, because Nemo re-stamps it on every load.
+
+**`auto-layout` is the real precondition.** `nemo-icon-view-auto-layout` must be
+`false` on every `desktop-monitor-N` group. Its default is TRUE, and under it
+Nemo recomputes every slot and overwrites the stored position. Never write it
+ourselves; the desktop's auto-arrange toggle is the fix.
+
+**`desktop-grid-adjust` is a percentage pair, not a pixel pitch.** Pitch is
+`130 x 100` times the zoom scale times `adjust/100`. The gsettings
+`horizontal-grid-adjust` and `vertical-grid-adjust` are dead keys.
+
+## Non-obvious implementation details
+
+`topology_key` deliberately drops the `+X+Y` offsets: they move with panels and
+scaling, and XFCE's bug 11266 is a one-pixel key miss. Connector name plus
+resolution is the identity.
+
+`pitch_of` truncates rather than rounds, so `98%` of 130 is 127. The assertion
+in `--check` tolerates that by testing whole millimetres of row spacing, not
+pixel equality.
+
+`pitch_assert` counts only rows whose `nemo-icon-position-timestamp` is at least
+the monitor group's layout timestamp. The keyfile accumulates history — volume
+sections are never deleted, and an unmounted volume's old position was written
+under whatever geometry existed then, so it is off-pitch by definition. On this
+machine 13 of 22 stored rows were stale and every one of them was off-pitch;
+counting them turned `--check` into a false alarm. Nemo re-stamps only icons
+that exist in the container, which is why freshness is the right discriminator.
+
+`compensator_state` takes `nemo-grid-compensator`'s own lock for an instant to
+test it. That is a read: it must never be held, never created, and never
+replaced.
+
+`--list` counts records by counting NUL bytes, because profiles are
+NUL-delimited so that filenames with newlines or tabs survive.

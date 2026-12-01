@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+#
+# nemo-layouts — remember Nemo desktop icon positions per display topology
+#
+# Read-only as of P1. Every verb below only inspects; nothing is written.
+#
+#   nemo-layouts --check     probe this machine and say whether it can work
+#   nemo-layouts --list      list the profiles in the state directory
+#   nemo-layouts --version
+#   nemo-layouts --help
+#
+# Environment overrides, used by the tests:
+#   NEMO_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-layouts)
+#   NEMO_LAYOUTS_CONFIG    Nemo config dir   (default ~/.config/nemo)
+#   NEMO_LAYOUTS_DESKTOP   desktop directory (default: xdg-user-dir DESKTOP)
+#
+# NOTE ON `set -e`
+#   Deliberately not used. Most probes here are expected to fail on a machine
+#   that is not running Nemo, and the point of --check is to report which probe
+#   failed rather than to abort on the first one. `pipefail` and `-u` stay on.
+
+set -uo pipefail
+export LC_ALL=C
+
+VERSION="0.1.0"
+
+readonly EX_OK=0
+readonly EX_NA=1        # cannot be managed here
+readonly EX_USAGE=2
+
+PROG=${0##*/}
+FAILS=0
+
+say() { printf '%s\n' "$*"; }
+row() { printf '  %-14s %s\n' "$1" "$2"; }
+bad() { printf '  %-14s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
+
+usage() {
+    cat <<EOF
+$PROG $VERSION — remember Nemo desktop icon positions per display topology
+
+Usage: $PROG [--check | --list | --version | --help]
+
+  --check     probe this machine: session, Nemo, both stores, topology, view
+              flags, grid pitch, and whether nemo-grid-compensator is running.
+              Exits 1 when this machine cannot be managed.
+  --list      list the profiles saved in the state directory.
+  --version   print the version.
+  --help      print this.
+
+Exit codes
+  0  ok
+  1  cannot be managed here: Wayland, no Nemo, no gio, or auto-layout on
+  2  bad invocation
+  3  unknown or near-miss topology
+  4  another instance holds the lock
+  5  refusing to overwrite a profile
+  6  the desktop did not exit
+  7  a write did not verify
+
+Environment
+  NEMO_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-layouts)
+  NEMO_LAYOUTS_CONFIG    Nemo config dir   (default ~/.config/nemo)
+  NEMO_LAYOUTS_DESKTOP   desktop directory (default: xdg-user-dir DESKTOP)
+EOF
+}
+
+config_dir()    { printf '%s' "${NEMO_LAYOUTS_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/nemo}"; }
+keyfile_path()  { printf '%s/desktop-metadata' "$(config_dir)"; }
+gvfs_dir()      { printf '%s/gvfs-metadata' "${XDG_DATA_HOME:-${HOME:-}/.local/share}"; }
+state_dir()     { printf '%s' "${NEMO_LAYOUTS_STATE:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/nemo-layouts}"; }
+
+desktop_dir() {
+    if [ -n "${NEMO_LAYOUTS_DESKTOP:-}" ]; then
+        printf '%s' "$NEMO_LAYOUTS_DESKTOP"
+    elif command -v xdg-user-dir >/dev/null 2>&1; then
+        xdg-user-dir DESKTOP
+    else
+        printf '%s/Desktop' "${HOME:-}"
+    fi
+}
+
+# Sorted conn=WxH pairs. Offsets are deliberately excluded: they move with
+# panels and scaling, and a one-pixel change must not invent a new topology.
+topology_key() {
+    local line conn res
+    local -a parts=()
+
+    command -v xrandr >/dev/null 2>&1 || return 1
+    while IFS= read -r line; do
+        case $line in
+            *' connected '*)
+                conn=${line%% *}
+                res=$(printf '%s\n' "$line" |
+                    sed -n 's/^[^ ]* connected \(primary \)\{0,1\}\([0-9][0-9]*x[0-9][0-9]*\).*/\2/p')
+                if [ -n "$res" ]; then parts+=("$conn=$res"); fi
+                ;;
+        esac
+    done < <(xrandr --query 2>/dev/null)
+
+    if [ "${#parts[@]}" -eq 0 ]; then return 1; fi
+    printf '%s\n' "${parts[@]}" | sort | paste -sd+ -
+}
+
+# section<TAB>key<TAB>value, comments skipped, no opinion about content.
+keyfile_pairs() {
+    local kf=$1
+    [ -r "$kf" ] || return 1
+    awk '
+        /^[[:space:]]*#/ { next }
+        /^\[/ { sec = substr($0, 2, length($0) - 2); next }
+        {
+            eq = index($0, "=")
+            if (eq < 2) next
+            print sec "\t" substr($0, 1, eq - 1) "\t" substr($0, eq + 1)
+        }
+    ' "$kf"
+}
+
+group_value() {
+    local kf=$1 sec=$2 key=$3
+    keyfile_pairs "$kf" | awk -F'\t' -v s="$sec" -v k="$key" '$1 == s && $2 == k { print $3; exit }'
+}
+
+monitor_groups() {
+    keyfile_pairs "$1" | awk -F'\t' '$1 ~ /^desktop-monitor-/ { print $1 }' | sort -u
+}
+
+# desktop-grid-adjust is a percentage pair, not a pixel pitch. Nemo multiplies
+# the 130x100 base by the zoom scale and by adjust/100; with the standard zoom
+# the scale is 1, which is the only zoom this assertion vouches for.
+pitch_of() {
+    local ax=100 ay=100 rest
+    if [ -n "${1:-}" ]; then
+        ax=${1%%;*}
+        rest=${1#*;}
+        ay=${rest%%;*}
+    fi
+    case ${ax:-} in '' | *[!0-9]*) ax=100 ;; esac
+    case ${ay:-} in '' | *[!0-9]*) ay=100 ;; esac
+    printf '%dx%d' "$((130 * ax / 100))" "$((100 * ay / 100))"
+}
+
+# Prints "<rows> <off-pitch>" for one monitor, or "skip".
+# Only rows Nemo itself considers current are counted: a section whose position
+# timestamp is older than the monitor group's layout timestamp is history — an
+# unmounted volume's old section, written under some other geometry — and
+# Nemo never re-stamps it because it is not an icon in the container.
+pitch_assert() {
+    local kf=$1 mon=$2 py=$3 ly=$4
+    keyfile_pairs "$kf" | awk -F'\t' -v mon="$mon" -v py="$py" -v ly="$ly" '
+        $2 == "monitor" { m[$1] = $3 }
+        $2 == "nemo-icon-position" { p[$1] = $3 }
+        $2 == "nemo-icon-position-timestamp" { t[$1] = $3 }
+        END {
+            n = 0
+            for (s in p) {
+                if (m[s] != mon) continue
+                if (t[s] == "" || ly == "" || t[s] + 0 < ly + 0) continue
+                split(p[s], a, ",")
+                y = a[2] + 0
+                if (n == 0 || y < min) min = y
+                ys[++n] = y
+            }
+            if (n < 2) { print "skip"; exit }
+            off = 0
+            for (i = 1; i <= n; i++) { if ((ys[i] - min) % py != 0) off++ }
+            print n, off
+        }'
+}
+
+# Non-destructive: takes its lock for an instant and lets go.
+compensator_state() {
+    local lock=${XDG_STATE_HOME:-${HOME:-}/.local/state}/nemo-grid-compensator/lock
+    if [ ! -e "$lock" ]; then printf 'not installed or never run'; return 0; fi
+    if ! command -v flock >/dev/null 2>&1; then printf 'lock present, flock missing'; return 0; fi
+    if ( exec 9<"$lock"; flock -n 9 ) 2>/dev/null; then
+        printf 'not running'
+    else
+        printf 'RUNNING — it writes the same positions'
+    fi
+}
+
+run_check() {
+    local st nv kf gv sd dd topo g adjust al ka pitch ly npos nbad
+    npos=skip
+    nbad=0
+
+    st=${XDG_SESSION_TYPE:-unknown}
+    row session "$st"
+    case $st in
+        x11) ;;
+        *) bad session 'not X11 — this tool is X11 only' ;;
+    esac
+
+    if command -v nemo >/dev/null 2>&1; then
+        nv=$(nemo --version 2>/dev/null | head -1)
+        case ${nv:-} in
+            'nemo '*) row nemo "${nv#nemo }" ;;
+            '') bad nemo 'present but reports no version' ;;
+            *) bad nemo "unexpected version output: ${nv}" ;;
+        esac
+    else
+        bad nemo 'not found in PATH'
+    fi
+
+    if command -v pgrep >/dev/null 2>&1 && pgrep -x nemo-desktop >/dev/null 2>&1; then
+        row nemo-desktop "running (pid $(pgrep -x nemo-desktop | head -1))"
+    else
+        row nemo-desktop 'not running (a restore would start it)'
+    fi
+
+    dd=$(desktop_dir)
+    if [ -n "$dd" ] && [ -d "$dd" ]; then row 'desktop dir' "$dd"
+    else bad 'desktop dir' "${dd:-<unset>} (missing)"; fi
+
+    kf=$(keyfile_path)
+    if [ -r "$kf" ]; then row keyfile "$kf ($(wc -c <"$kf") bytes)"
+    else bad keyfile "$kf (unreadable)"; fi
+
+    gv=$(gvfs_dir)
+    if [ -d "$gv" ]; then row 'gvfs store' "$gv"
+    else bad 'gvfs store' "$gv (missing — gvfs metadata cannot be written)"; fi
+
+    sd=$(state_dir)
+    if [ -d "$sd" ]; then row 'state dir' "$sd"
+    else row 'state dir' "$sd (will be created)"; fi
+
+    if topo=$(topology_key); then row topology "$topo"
+    else bad topology 'xrandr reported no connected output'; fi
+
+    if command -v gio >/dev/null 2>&1; then row gio "$(command -v gio)"
+    else bad gio 'not found'; fi
+
+    if [ -r "$kf" ]; then
+        local groups
+        groups=$(monitor_groups "$kf")
+        if [ -z "$groups" ]; then
+            bad 'view flags' 'no [desktop-monitor-N] group in the keyfile'
+        else
+            while IFS= read -r g; do
+                [ -n "$g" ] || continue
+                adjust=$(group_value "$kf" "$g" 'desktop-grid-adjust')
+                al=$(group_value "$kf" "$g" 'nemo-icon-view-auto-layout')
+                ka=$(group_value "$kf" "$g" 'nemo-icon-view-keep-aligned')
+                ly=$(group_value "$kf" "$g" 'nemo-icon-view-layout-timestamp')
+                pitch=$(pitch_of "$adjust")
+                case $(printf '%s' "${al:-}" | tr '[:upper:]' '[:lower:]') in
+                    false) row "$g" "auto-layout=off keep-aligned=${ka:-?} pitch=$pitch" ;;
+                    *) bad "$g" "auto-layout=${al:-absent (Nemo defaults it on)} — turn off auto-arrange" ;;
+                esac
+                npos=skip
+                nbad=0
+                if [ "${pitch#*x}" -gt 0 ]; then
+                    read -r npos nbad <<<"$(pitch_assert "$kf" "${g##*-}" "${pitch#*x}" "${ly:-}")"
+                fi
+                case ${npos:-skip} in
+                    skip) ;;
+                    *)
+                        if [ "${nbad:-0}" -eq 0 ]; then
+                            row 'pitch' "$npos current rows on ${pitch#*x}px for $g"
+                        else
+                            bad 'pitch' "$nbad of $npos current rows off ${pitch#*x}px for $g"
+                        fi
+                        ;;
+                esac
+            done <<<"$groups"
+        fi
+    fi
+
+    row compensator "$(compensator_state)"
+
+    say ''
+    if [ "$FAILS" -eq 0 ]; then
+        say 'result: ready'
+        return "$EX_OK"
+    fi
+    say "result: $FAILS problem(s) — this machine cannot be managed yet"
+    return "$EX_NA"
+}
+
+run_list() {
+    local sd dir key count n
+    sd=$(state_dir)
+    n=0
+    if [ -d "$sd/profiles" ]; then
+        for dir in "$sd"/profiles/*/; do
+            [ -d "$dir" ] || continue
+            n=$((n + 1))
+            key=$(cat "$dir/topology" 2>/dev/null || true)
+            if [ -z "${key:-}" ]; then key=$(basename "$dir"); fi
+            count=$(tr -cd '\000' <"$dir/icons" 2>/dev/null | wc -c)
+            printf '  %-46s %s icons\n' "$key" "${count:-0}"
+        done
+    fi
+    if [ "$n" -eq 0 ]; then say "no profiles in $sd/profiles"; fi
+    return "$EX_OK"
+}
+
+main() {
+    local mode=help
+
+    if [ $# -eq 0 ]; then
+        usage >&2
+        return "$EX_USAGE"
+    fi
+
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --check) mode=check ;;
+            --list) mode=list ;;
+            --version | -V) mode=version ;;
+            --help | -h) mode=help ;;
+            -*)
+                printf '%s: unknown option: %s\n' "$PROG" "$1" >&2
+                printf "Try '%s --help'.\n" "$PROG" >&2
+                return "$EX_USAGE"
+                ;;
+            *)
+                printf '%s: unexpected argument: %s\n' "$PROG" "$1" >&2
+                printf "Try '%s --help'.\n" "$PROG" >&2
+                return "$EX_USAGE"
+                ;;
+        esac
+        shift
+    done
+
+    case $mode in
+        check) run_check ;;
+        list) run_list ;;
+        version) say "$PROG $VERSION" ;;
+        help) usage ;;
+    esac
+}
+
+main "$@"
