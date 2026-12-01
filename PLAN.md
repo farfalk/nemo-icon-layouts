@@ -3,8 +3,8 @@
 > **Status: grilled, 2026-12-01.** Every decision below survived a grilling
 > round against the Nemo 6.6.3 source, three sibling repos and the prior art.
 > Facts marked *verified* were read from source or observed on this machine.
-> P0 landed on 2026-12-01 (`docs/timestamp-gate.md`), P1 and P2 the same day.
-> The gate is open.
+> P0 landed on 2026-12-01 (`docs/timestamp-gate.md`), then P1, P2 and P3. P5 is
+> written; P4 (`.deb`) waits on its flip condition. The gate is open.
 
 Remember Nemo desktop icon positions per display topology, and put them back.
 One script, user space, no root.
@@ -296,7 +296,14 @@ metadata keys, the layout-timestamp gate and the delete-it trick, X11 and
 Cinnamon only, two tools must not write at once, label-keyed volume identity.
 CHANGELOG, LICENSE (MIT), CONTRIBUTING.
 
-Shipping is yours: branch, push, PR, tag.
+**Landed 2026-12-01.** `README.md` with the prior-art table, the credit and ten
+limitations; `LICENSE` (MIT, matching `distro-drift`'s holder line);
+`CHANGELOG.md` in Keep a Changelog form; `CONTRIBUTING.md` with the fork
+workflow and the same AI-disclosure policy the sibling repos use. Twelve files
+in the tree, which is the ceiling, not over it.
+
+Shipping is yours: branch, push, PR, tag. Nothing was pushed, no tag was made,
+no PR was opened.
 
 ## Debt audit (ai-debt-detector, specialised)
 
