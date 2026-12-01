@@ -19,6 +19,7 @@ setup() {
     export GIO_STORE="$FIX/gvfs"
     export GSETTINGS_STATE="$FIX/gsettings.state"
     export XRANDR_MODE="$FIX/xrandr.mode"
+    export NOTIFY_LOG="$FIX/notify.log"
 
     P="$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050"
 
@@ -202,7 +203,14 @@ EOF
 [ "$(tr -d "'" <"${GSETTINGS_STATE:?}" 2>/dev/null)" = true ] || exit 1
 echo 4242
 EOF
-    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep"
+    cat >"$PH/notify-send" <<'EOF'
+#!/bin/sh
+# Without this the watcher reaches the real desktop: every test that starts
+# --watch on a fresh topology pops a toast at the user with the fixture's
+# eDP-1-1=1680x1050 in it, which is indistinguishable from a real event.
+printf '%s\n' "$*" >>"${NOTIFY_LOG:?}"
+EOF
+    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep" "$PH/notify-send"
     PATH="$PH:$PATH"
 }
 
@@ -583,6 +591,9 @@ EOF
     stop_watch
 
     grep -q 'First time on eDP-1-1=1680x1050' "$FIX/watch.log"
+    # the toast says the same thing, and it must go through the fixture: a test
+    # that reaches the real notification daemon looks exactly like a real event
+    grep -q 'First time on eDP-1-1=1680x1050' "$NOTIFY_LOG"
     # and it then remembers the arrangement without being asked: on the next
     # tick the new topology has a profile of its own
     [ -f "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050/icons" ]
