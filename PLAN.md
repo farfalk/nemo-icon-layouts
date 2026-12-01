@@ -3,8 +3,7 @@
 > **Status: grilled, 2026-12-01.** Every decision below survived a grilling
 > round against the Nemo 6.6.3 source, three sibling repos and the prior art.
 > Facts marked *verified* were read from source or observed on this machine.
-> P0 is the only thing still unproven and it needs a go-ahead: it moves one
-> icon on the live desktop.
+> P0 landed on 2026-12-01: see `docs/timestamp-gate.md`. The gate is open.
 
 Remember Nemo desktop icon positions per display topology, and put them back.
 One script, user space, no root.
@@ -167,8 +166,14 @@ Four rows in `docs/timestamp-gate.md`, one throwaway file:
 4. `nemo-icon-view-layout-timestamp` recorded before and after every restart, so
    "it survived" cannot be confused with "Nemo re-stamped everything".
 
-Exit: four rows of evidence. Gate: no `--save`/`--restore` code before this
-lands. Needs a go-ahead: it moves one icon on the live desktop.
+**Landed 2026-12-01.** All four rows are in `docs/timestamp-gate.md`. Deleting
+the layout key made Nemo honour off-grid positions verbatim, for an ordinary
+file (`500,250`) and for the specials (`[home]` and `[OS.volume]`). A fresh
+per-item timestamp also worked with the key present. Nemo re-stamped the layout
+key on every one of four restarts, and the toggle restarted the desktop in 0–1 s
+each time without ever needing a manual launch. Two consequences for P2: the
+deletion is per-restore, not once; and cell maths is only load-bearing when the
+geometry changes, since nothing was snapped at a fixed topology.
 
 ### P1 — read-only CLI
 
