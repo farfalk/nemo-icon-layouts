@@ -1,0 +1,15 @@
+[Unit]
+Description=Nemo desktop icon positions per display topology
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/nemo-layouts --watch
+# No ExecStop= on purpose: it would run while the watcher still holds the lock
+# and fail with exit 4. The watcher traps TERM and saves on the way out.
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=graphical-session.target

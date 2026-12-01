@@ -32,6 +32,9 @@ restart it, and it must, on every path — including a failed write.
 
 **The lock spans stop-write-start,** not just the write. `--save` takes it too,
 because a save that runs while a restore is writing captures half of each.
+`--watch` holds it for its whole lifetime, so nothing inside the watcher may call
+`take_lock` again, and the unit must not carry `ExecStop=`: it would run while
+the watcher still holds the lock and fail with exit 4. The watcher traps `TERM`.
 
 **DO NOT add `set -e`.** Most probes are expected to fail on a machine that is
 not running Nemo, and `--check` exists to report which one failed. `set -u` and
@@ -118,3 +121,20 @@ the keyfile's first line.
 One `gio` process per file (`gio info` takes a comma-separated attribute list), and
 three `gio set` per file written. 24 icons is ~1 s; 5,000 would be minutes. That
 limit is in `PLAN.md`, not a surprise to be discovered later.
+
+`--watch` is a 3 s `xrandr` sweep, not `udevadm`: two topology changes on this
+machine produced zero DRM uevents, and `udevadm trigger` needs root, so the udev
+path cannot be tested here. Do not reintroduce it without a way to prove it.
+
+The watcher stores `profiles/<key>` only while it is still settled on `<key>`
+(that is D13: the post-switch scramble can never land in the slot it left) and
+only while every *present* monitor carries a layout stamp (until Nemo re-stamps,
+`capture_keyfile` cannot tell history from the live layout). The group of an
+unplugged output keeps no stamp, which is why the check is over live monitors
+only.
+
+**Late-appearing specials cannot be placed, ever.** `is_transient` is true for
+every `NemoDesktopLink` with `keep_aligned` on, after the load. A share that
+mounts later, or `network://`, gets Nemo's own cell and the section is rewritten
+to match. Do not "fix" this by writing `nemo-icon-position-timestamp` values: no
+timestamp can help, the transient term short-circuits the comparison.

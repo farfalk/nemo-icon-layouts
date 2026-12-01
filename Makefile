@@ -1,28 +1,34 @@
 PREFIX  ?= $(HOME)/.local
 BINDIR  ?= $(PREFIX)/bin
+UNITDIR ?= $(HOME)/.config/systemd/user
 SCRIPT  := nemo-layouts
+UNIT    := systemd/nemo-layouts-watch.service
 
 .PHONY: all install uninstall lint test check version help
 
 all: help
 
 help:
-	@echo "make install    install to $(BINDIR)/$(SCRIPT)"
-	@echo "make uninstall  remove it"
+	@echo "make install    install to $(BINDIR)/$(SCRIPT) and $(UNITDIR)"
+	@echo "make uninstall  remove both"
 	@echo "make lint       run shellcheck"
 	@echo "make test       run bats tests"
 	@echo "make check      lint + test"
 	@echo "make version    print the version in the script"
 
 install:
-	install -d $(DESTDIR)$(BINDIR)
+	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(UNITDIR)
 	install -m 755 $(SCRIPT) $(DESTDIR)$(BINDIR)/$(SCRIPT)
+	install -m 644 $(UNIT) $(DESTDIR)$(UNITDIR)/$(notdir $(UNIT))
 	@echo "Installed: $(DESTDIR)$(BINDIR)/$(SCRIPT)"
-	@echo "The user unit arrives with P3; nothing to enable yet."
+	@echo "Installed: $(DESTDIR)$(UNITDIR)/$(notdir $(UNIT))"
+	@echo "Nothing is enabled. To run the watcher at login:"
+	@echo "  systemctl --user daemon-reload && systemctl --user enable --now nemo-layouts-watch"
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/$(SCRIPT)
+	rm -f $(DESTDIR)$(BINDIR)/$(SCRIPT) $(DESTDIR)$(UNITDIR)/$(notdir $(UNIT))
 	@echo "Removed. Profiles in $(HOME)/.local/state/nemo-layouts are left in place."
+	@echo "Disable the unit first if you enabled it: systemctl --user disable --now nemo-layouts-watch"
 
 lint:
 	@command -v shellcheck >/dev/null || { echo "shellcheck not installed: sudo apt install shellcheck"; exit 1; }

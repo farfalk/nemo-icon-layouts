@@ -4,7 +4,8 @@
 #
 # --check, --list, --version, --help and --dry-run inspect and write nothing.
 # Every other verb goes through one path: stop nemo-desktop, write both stores,
-# read the writes back, start nemo-desktop.
+# read the writes back, start nemo-desktop. --watch holds the lock across its
+# whole lifetime and does that on every topology change.
 #
 #   nemo-layouts --check              probe this machine, write nothing
 #   nemo-layouts --list               list the profiles in the state directory
@@ -14,6 +15,7 @@
 #   nemo-layouts --restore            put the saved layout back
 #   nemo-layouts --restore --dry-run  print every write, perform none
 #   nemo-layouts --undo               go back to before the last restore
+#   nemo-layouts --watch              stay up, restore on every topology change
 #   nemo-layouts --version
 #   nemo-layouts --help
 #
@@ -88,6 +90,10 @@ Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
   --restore   put the saved arrangement back, in grid cells when the geometry
               changed. Snapshots the current arrangement first, so --undo works.
   --undo      put back the arrangement from before the last --restore.
+  --watch     stay up, hold the lock, and restore on every topology change.
+              Keeps the current arrangement stored as Nemo saves it, and warns
+              once per topology when auto-arrange is on. The systemd user unit
+              runs this: systemd/nemo-layouts-watch.service.
   --dry-run   with --restore or --undo: print every write, perform none.
   --force     with --save: replace the profile, keeping one generation.
   --version   print the version.
@@ -583,11 +589,25 @@ desktop_start() {
     desktop_wait up
 }
 
-# D9: without auto-layout off on every monitor, Nemo recomputes every slot and
-# overwrites whatever was stored, so a restore would silently do nothing and a
-# save would capture Nemo's own re-gridding.
+# The name of the first monitor group that has auto-arrange on, or nothing when
+# they are all off. D9: under auto-layout Nemo recomputes every slot and
+# overwrites whatever was stored, so a restore silently does nothing and a save
+# captures Nemo's own re-gridding.
+auto_layout_group() {
+    local kf g
+    kf=$(keyfile_path)
+    while IFS= read -r g; do
+        [ -n "$g" ] || continue
+        case $(group_value "$kf" "$g" nemo-icon-view-auto-layout | tr '[:upper:]' '[:lower:]') in
+            false) ;;
+            *) printf '%s' "$g"; return 0 ;;
+        esac
+    done < <(monitor_groups "$kf")
+    return 1
+}
+
 manageable() {
-    local kf g groups
+    local kf g
     if [ "${BASH_VERSINFO[0]}" -lt 4 ] ||
         { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
         err 'bash 4.4 or newer is required (mapfile -d)'
@@ -599,15 +619,11 @@ manageable() {
     done
     kf=$(keyfile_path)
     [ -r "$kf" ] || { err "cannot read $kf"; return 1; }
-    groups=$(monitor_groups "$kf")
-    [ -n "$groups" ] || { err "no [desktop-monitor-N] group in $kf"; return 1; }
-    while IFS= read -r g; do
-        [ -n "$g" ] || continue
-        case $(group_value "$kf" "$g" nemo-icon-view-auto-layout | tr '[:upper:]' '[:lower:]') in
-            false) ;;
-            *) err "$g has auto-arrange on: turn it off in the desktop's context menu" && return 1 ;;
-        esac
-    done <<<"$groups"
+    [ -n "$(monitor_groups "$kf")" ] || { err "no [desktop-monitor-N] group in $kf"; return 1; }
+    if g=$(auto_layout_group); then
+        err "$g has auto-arrange on: turn it off in the desktop's context menu"
+        return 1
+    fi
     load_outputs || { err 'xrandr reported no connected output'; return 1; }
 }
 
@@ -829,6 +845,146 @@ run_apply() {  # restore | undo
     apply_dir "$dir" "$verb"
 }
 
+# ---------------------------------------------------------------------------
+# The watcher
+# ---------------------------------------------------------------------------
+
+# 3 s: one xrandr per tick, about 0.1 % of a core, and the topology change is
+# detected well inside the time Nemo takes to re-create its desktops.
+readonly SWEEP=3
+
+notify() {  # message; title is fixed, and a toast is never fatal
+    command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a nemo-layouts -i video-display 'Nemo desktop layout' "$1" >/dev/null 2>&1
+    return 0
+}
+
+# One line per distinct warning: a daemon that repeats itself gets muted.
+watch_warn() {  # key, message
+    [ "${WATCH_WARNED:-}" = "$1" ] && return 0
+    WATCH_WARNED=$1
+    say "watch: $2"
+    notify "$2"
+}
+
+# Two identical reads and the desktop back up: a mode change arrives as several
+# X calls, and Nemo re-creates its windows after them.
+watch_settle() {
+    local prev='' cur='' i=0
+    while [ "$i" -lt 12 ]; do
+        if ! cur=$(topology_key); then cur=''; fi
+        if [ -n "$cur" ] && [ "$cur" = "$prev" ] && desktop_running; then
+            return 0
+        fi
+        prev=$cur
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# True when every *present* monitor still carries its layout timestamp. Nemo
+# re-stamps them a moment after it loads, and only for monitors that are there:
+# the group of an unplugged output keeps the stamp we deleted. Until the live
+# ones are back the staleness filter in capture_keyfile cannot fire, and a
+# snapshot would re-import a year of history.
+have_layout_stamp() {
+    local kf i=0
+    kf=$(keyfile_path)
+    while [ "$i" -lt "${OUT_N:-0}" ]; do
+        [ -n "$(group_value "$kf" "desktop-monitor-$i" nemo-icon-view-layout-timestamp)" ] || return 1
+        i=$((i + 1))
+    done
+    return 0
+}
+
+# D13, structurally: a profile is only ever written for the topology we are still
+# on, so the scramble that follows a switch can never land in the slot we left.
+watch_store() {
+    local st
+    if ! st=$(stat -c '%Y %s' "$(keyfile_path)" 2>/dev/null); then return 0; fi
+    if [ "$st" = "${WATCH_STAT:-}" ]; then return 0; fi
+    WATCH_STAT=$st
+    desktop_running || return 0
+    have_layout_stamp || return 0
+    if g=$(auto_layout_group); then
+        watch_warn "auto:$WATCH_KEY" "auto-arrange is on for $g: nothing is being saved"
+        return 0
+    fi
+    if snapshot_to "$(profile_dir "$WATCH_KEY")"; then
+        say "watch: saved $WATCH_KEY"
+    else
+        err "watch: could not save $WATCH_KEY"
+    fi
+}
+
+watch_switch() {
+    local key dir
+    if ! watch_settle; then
+        err 'watch: the displays did not settle'
+        return 1
+    fi
+    # Now that xrandr holds still, take the outputs and the key from it again:
+    # the arrays loaded at startup describe the topology we are leaving.
+    load_outputs || { err 'watch: xrandr reported no connected output'; return 1; }
+    if ! key=$(topology_key); then return 1; fi
+    [ "$key" = "$WATCH_KEY" ] && return 0
+
+    dir=$(profile_dir "$key")
+    if [ -f "$dir/icons" ]; then
+        snapshot_to "$(state_dir)/pre-restore" || err 'watch: could not snapshot before the restore'
+        if apply_dir "$dir" restore; then
+            say "watch: $WATCH_KEY -> $key, restored"
+        else
+            err "watch: restoring $key failed"
+        fi
+    else
+        watch_warn "first:$key" "First time on $key. Your arrangement will be remembered."
+    fi
+    WATCH_KEY=$key
+    WATCH_STAT=''
+    return 0
+}
+
+watch_tick() {
+    local now
+    if ! now=$(topology_key); then return 0; fi
+    if [ "$now" = "$WATCH_KEY" ]; then
+        watch_store
+        return 0
+    fi
+    watch_switch
+}
+
+# Session end sends TERM. There is no ExecStop= in the unit on purpose: it would
+# run while this process still holds the lock, and fail.
+watch_stop() {
+    local cur
+    say 'watch: stopping'
+    if cur=$(topology_key) && [ "$cur" = "$WATCH_KEY" ]; then
+        snapshot_to "$(profile_dir "$WATCH_KEY")" || err 'watch: could not save on the way out'
+    fi
+    exit "$EX_OK"
+}
+
+run_watch() {
+    local key
+    manageable || return "$EX_NA"
+    take_lock || return "$EX_LOCK"
+    key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
+
+    WATCH_KEY=$key
+    WATCH_STAT=''
+    WATCH_WARNED=''
+    say "watch: settled on $key"
+    trap watch_stop TERM INT
+
+    while :; do
+        sleep "$SWEEP"
+        watch_tick
+    done
+}
+
 main() {
     local mode=''
 
@@ -841,7 +997,7 @@ main() {
         case $1 in
             --check) mode=check ;;
             --list) mode=list ;;
-            --save | --snapshot | --restore | --undo) mode=${1#--} ;;
+            --save | --snapshot | --restore | --undo | --watch) mode=${1#--} ;;
             --dry-run) DRY=1 ;;
             --force) FORCE=1 ;;
             --version | -V) mode=version ;;
@@ -883,6 +1039,7 @@ main() {
         snapshot) run_save snapshot ;;
         restore) run_apply restore ;;
         undo) run_apply undo ;;
+        watch) run_watch ;;
         version) say "$PROG $VERSION" ;;
         help) usage ;;
     esac

@@ -240,6 +240,46 @@ running rather than pretending the two exclude each other.
 Exit: after a real hotplug, positions match the target topology without typing
 anything; `journalctl --user` shows one line per switch.
 
+**Landed 2026-12-01.** 43 bats tests, shellcheck clean, 1046 lines. Live, with
+`--watch` running and no manual command issued: `xrandr --output HDMI-0 --off`
+→ `watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1680x1050, restored`,
+then `watch: saved eDP-1-1=1680x1050`; replug → the reverse, then
+`watch: saved HDMI-0=1920x1080+eDP-1-1=1680x1050`. 15/15 file icons and
+`home`, `trash`, `computer` came back exactly. `systemd/nemo-layouts-watch.service`
+is a user unit with no `ExecStop=`.
+
+**Two deviations from D12/D13, both by evidence.**
+
+*No `udevadm`.* Two `xrandr` topology changes produced **zero** DRM uevents:
+`stdbuf -oL udevadm monitor --subsystem-match=drm --property --udev` logged its
+3 banner lines and nothing else, and `udevadm trigger` needs root, so the udev
+path could not be exercised here at all. A change on an already-connected output
+is not a uevent. The watcher sweeps `xrandr` every 3 s instead: one mechanism
+instead of two, no new dependency, no `stdbuf` buffering hazard, and it is the
+only path that could be verified on this machine. The cost is up to 3 s of
+latency, inside the time Nemo takes to re-create its desktops anyway.
+
+*No departure capture, no `ExecStop=`.* The departure window belongs to Nemo
+(0-1 s) and a sweep cannot win it: the D13 guard would have refused almost every
+capture, and a first-visit topology would never have been remembered. So the
+guard was moved, not dropped: the watcher stores `profiles/<key>` only while
+`topology_key` still equals the key it is settled on, so the scramble after a
+switch cannot land in the slot it left, and only while every *present* monitor
+carries its layout stamp, because until Nemo re-stamps, the staleness filter
+cannot fire and a snapshot would re-import history. `ExecStop=` is impossible as
+specified: it runs while the watcher still holds the lock, so it would exit 4
+every time; the watcher traps `TERM` and saves on the way out instead.
+
+**A limitation the live run found, for v0.2.** Nemo's gate makes
+`is_transient = NEMO_IS_DESKTOP_ICON_FILE (data) && keep_aligned` true for every
+special link, unconditionally, *after* the load is over. So a special that
+appears late — a share that mounts after the desktop loaded, and `network://`
+which queries asynchronously — can never be positioned from the keyfile; Nemo
+places it in the next free cell and rewrites the section. Six icons on this
+desktop are in that class (five mounts plus `network`); the 15 files and the
+three specials present at load are exact. D14's "specials included for free" is
+therefore true only for specials that exist when the desktop loads.
+
 ### P4 — packaging (deferred)
 
 Flip condition: a second person who will not run `make`. Then copy

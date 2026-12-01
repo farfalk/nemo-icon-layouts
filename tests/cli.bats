@@ -18,6 +18,7 @@ setup() {
     export XDG_SESSION_TYPE=x11
     export GIO_STORE="$FIX/gvfs"
     export GSETTINGS_STATE="$FIX/gsettings.state"
+    export XRANDR_MODE="$FIX/xrandr.mode"
 
     P="$NEMO_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050"
 
@@ -106,6 +107,17 @@ echo "nemo 6.6.3"
 EOF
     cat >"$PH/xrandr" <<'EOF'
 #!/bin/sh
+# two outputs by default; "one" in $XRANDR_MODE is the unplugged topology
+if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = one ]; then
+    cat <<'OUT'
+Screen 0: minimum 8 x 8, current 1680 x 1050, maximum 32767 x 32767
+HDMI-0 connected (normal left inverted right x axis y axis) 598mm x 336mm
+eDP-1-1 connected primary 1680x1050+0+0 (normal left inverted right x axis y axis) 340mm x 220mm
+   1680x1050     60.00*+
+DP-1 disconnected (normal left inverted right x axis y axis)
+OUT
+    exit 0
+fi
 cat <<'OUT'
 Screen 0: minimum 8 x 8, current 3600 x 1080, maximum 32767 x 32767
 HDMI-0 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 598mm x 336mm
@@ -204,6 +216,7 @@ EOF
     [[ "$output" == *"--restore"* ]]
     [[ "$output" == *"--undo"* ]]
     [[ "$output" == *"--dry-run"* ]]
+    [[ "$output" == *"--watch"* ]]
     [[ "$output" == *"Exit codes"* ]]
 }
 
@@ -508,4 +521,55 @@ EOF
     run "$NL" --undo
     [ "$status" -eq 3 ]
     [[ "$output" == *"nothing to undo"* ]]
+}
+
+@test "--watch is refused with --dry-run, which it cannot honour" {
+    run "$NL" --watch --dry-run
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--dry-run only makes sense"* ]]
+}
+
+@test "--watch refuses a machine it cannot manage" {
+    XDG_SESSION_TYPE=wayland run "$NL" --watch
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"X11 only"* ]]
+}
+
+@test "the user unit runs --watch, and carries no ExecStop the lock would break" {
+    local unit="${BATS_TEST_DIRNAME}/../systemd/nemo-layouts-watch.service"
+    [ -f "$unit" ]
+    grep -qx 'ExecStart=%h/.local/bin/nemo-layouts --watch' "$unit"
+    ! grep -q '^ExecStop=' "$unit"
+    grep -qx 'WantedBy=graphical-session.target' "$unit"
+    grep -q 'lock' "$unit"
+}
+
+@test "--watch notices a topology change and restores that profile without being told" {
+    make_profile "$NEMO_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+        m 0 eDP-1-1 127 92 0 k home 300 400 0 1
+
+    ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    local wpid=$!
+    sleep 13
+    kill -TERM "$wpid" 2>/dev/null
+    wait "$wpid" || true
+
+    grep -q 'watch: settled on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
+    grep -q 'watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1680x1050, restored' "$FIX/watch.log"
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
+}
+
+@test "--watch says one line the first time it lands on an unknown topology" {
+    ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    local wpid=$!
+    sleep 13
+    kill -TERM "$wpid" 2>/dev/null
+    wait "$wpid" || true
+
+    grep -q 'First time on eDP-1-1=1680x1050' "$FIX/watch.log"
+    # and it then remembers the arrangement without being asked: on the next
+    # tick the new topology has a profile of its own
+    [ -f "$NEMO_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050/icons" ]
 }
