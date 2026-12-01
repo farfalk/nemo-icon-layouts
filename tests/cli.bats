@@ -29,6 +29,18 @@ setup() {
     write_bin
 }
 
+# A watcher left running by a test that failed before its own kill keeps the
+# suite's output pipe open, so bats never exits and the run looks like a hang.
+# Teardown is the only place that runs whether the body passed or not.
+stop_watch() {
+    [ -n "${WPID:-}" ] || return 0
+    kill -TERM "$WPID" 2>/dev/null
+    wait "$WPID" 2>/dev/null
+    WPID=''
+}
+
+teardown() { stop_watch; }
+
 write_keyfile() {
     cat >"$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata" <<'EOF'
 # keep me: a comment must survive every write
@@ -85,6 +97,10 @@ put_store() {  # path, attribute, value
     awk -v k="$2" '$1 != k' "$f" >"$f.tmp"
     printf '%s %s\n' "$2" "$3" >>"$f.tmp"
     mv "$f.tmp" "$f"
+    # real gio also rewrites the metadata store the watcher stats for changes,
+    # and a test that only writes $GIO_STORE gives the watcher no signal at all.
+    # touch, not >>: a zero-byte append never moves the mtime.
+    touch "$XDG_DATA_HOME/gvfs-metadata/home"
 }
 
 get_store() { sed -n "s/^$2 //p" "$GIO_STORE/$(store_key "$1")" 2>/dev/null || true; }
@@ -550,10 +566,9 @@ EOF
 
     ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
-    local wpid=$!
+    WPID=$!
     sleep 13
-    kill -TERM "$wpid" 2>/dev/null
-    wait "$wpid" || true
+    stop_watch
 
     grep -q 'watch: settled on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
     grep -q 'watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1680x1050, restored' "$FIX/watch.log"
@@ -563,13 +578,59 @@ EOF
 @test "--watch says one line the first time it lands on an unknown topology" {
     ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
-    local wpid=$!
+    WPID=$!
     sleep 13
-    kill -TERM "$wpid" 2>/dev/null
-    wait "$wpid" || true
+    stop_watch
 
     grep -q 'First time on eDP-1-1=1680x1050' "$FIX/watch.log"
     # and it then remembers the arrangement without being asked: on the next
     # tick the new topology has a profile of its own
     [ -f "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050/icons" ]
+}
+
+@test "a change seen while the desktop was down is saved once it is back, not dropped" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 4
+
+    printf "'false'\n" >"$GSETTINGS_STATE"    # the desktop is coming back: pgrep says no
+    sleep 1
+    set_kf home nemo-icon-position 300,400     # an icon is moved while it is down
+    sleep 4                                    # ticks pass over that change
+    printf "'true'\n" >"$GSETTINGS_STATE"     # back up, and nothing changes again
+    sleep 5
+
+    # read the profile while the watcher is still running: on TERM it snapshots
+    # unconditionally, which would mask a change that was dropped
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - | awk -F'\t' '$2 == "home" { print $3 "," $4 }')
+    [ "$stored" = "300,400" ]
+
+    stop_watch
+}
+
+@test "the watcher watches the gvfs store too, because a file drag writes there" {
+    local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
+    : >"$note"
+    put_store "$note" metadata::nemo-icon-position 100,200
+    put_store "$note" metadata::monitor 0
+
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 4
+
+    # only gvfs changes: the keyfile is left alone, exactly like a file-only drag
+    put_store "$note" metadata::nemo-icon-position 640,480
+    sleep 5
+
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - |
+        awk -F'\t' '$1 == "f" && $2 ~ /note[.]txt$/ { print $3 "," $4 }')
+    [ "$stored" = "640,480" ]
+
+    stop_watch
 }
