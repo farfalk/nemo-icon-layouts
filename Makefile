@@ -1,8 +1,8 @@
 PREFIX  ?= $(HOME)/.local
 BINDIR  ?= $(PREFIX)/bin
 UNITDIR ?= $(HOME)/.config/systemd/user
-SCRIPT  := nemo-layouts
-UNIT    := systemd/nemo-layouts-watch.service
+SCRIPT  := nemo-icon-layouts
+UNIT    := systemd/nemo-icon-layouts-watch.service
 
 .PHONY: all install uninstall lint test check version help
 
@@ -23,12 +23,12 @@ install:
 	@echo "Installed: $(DESTDIR)$(BINDIR)/$(SCRIPT)"
 	@echo "Installed: $(DESTDIR)$(UNITDIR)/$(notdir $(UNIT))"
 	@echo "Nothing is enabled. To run the watcher at login:"
-	@echo "  systemctl --user daemon-reload && systemctl --user enable --now nemo-layouts-watch"
+	@echo "  systemctl --user daemon-reload && systemctl --user enable --now nemo-icon-layouts-watch"
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(SCRIPT) $(DESTDIR)$(UNITDIR)/$(notdir $(UNIT))
-	@echo "Removed. Profiles in $(HOME)/.local/state/nemo-layouts are left in place."
-	@echo "Disable the unit first if you enabled it: systemctl --user disable --now nemo-layouts-watch"
+	@echo "Removed. Profiles in $(HOME)/.local/state/nemo-icon-layouts are left in place."
+	@echo "Disable the unit first if you enabled it: systemctl --user disable --now nemo-icon-layouts-watch"
 
 lint:
 	@command -v shellcheck >/dev/null || { echo "shellcheck not installed: sudo apt install shellcheck"; exit 1; }

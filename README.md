@@ -1,4 +1,4 @@
-# nemo-layouts
+# nemo-icon-layouts
 
 Remember Nemo's desktop icon positions per display topology, and put them back.
 
@@ -7,7 +7,7 @@ back in: the icons return to the arrangement they had in that configuration,
 every time — including where they were on the laptop panel.
 
 ```
-$ nemo-layouts --check
+$ nemo-icon-layouts --check
   session        x11
   nemo           6.6.3
   topology       HDMI-0=1920x1080+eDP-1-1=1680x1050
@@ -85,7 +85,7 @@ Wayland is out of scope: there is no per-output desktop to restore.
 ## Install
 
 ```sh
-make install                 # ~/.local/bin/nemo-layouts + the systemd user unit
+make install                 # ~/.local/bin/nemo-icon-layouts + the systemd user unit
 make check                   # shellcheck + bats, before you trust it
 ```
 
@@ -93,20 +93,20 @@ Nothing is enabled by `make install`. To run the watcher at login:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now nemo-layouts-watch
+systemctl --user enable --now nemo-icon-layouts-watch
 ```
 
 ## Usage
 
 ```sh
-nemo-layouts --check                  # probe this machine, write nothing
-nemo-layouts --list                   # profiles in the state directory
-nemo-layouts --save                   # save this topology's arrangement
-nemo-layouts --save --force           # replace it, keeping one generation
-nemo-layouts --restore                # put it back
-nemo-layouts --restore --dry-run      # print every write, perform none
-nemo-layouts --undo                   # back to before the last restore
-nemo-layouts --watch                  # stay up, restore on every topology change
+nemo-icon-layouts --check                  # probe this machine, write nothing
+nemo-icon-layouts --list                   # profiles in the state directory
+nemo-icon-layouts --save                   # save this topology's arrangement
+nemo-icon-layouts --save --force           # replace it, keeping one generation
+nemo-icon-layouts --restore                # put it back
+nemo-icon-layouts --restore --dry-run      # print every write, perform none
+nemo-icon-layouts --undo                   # back to before the last restore
+nemo-icon-layouts --watch                  # stay up, restore on every topology change
 ```
 
 `--check`, `--list`, `--version`, `--help` and `--dry-run` write nothing at all.
@@ -116,9 +116,9 @@ Exit codes are API: `0` ok, `1` cannot be managed here, `2` bad invocation,
 the lock, `5` refusing to overwrite a profile, `6` the desktop did not stop or
 did not come back, `7` a write did not read back.
 
-State lives in `~/.local/state/nemo-layouts/`: `profiles/<key>/icons` plus
-`topology`, `pre-restore/` for `--undo`, and `lock`. `NEMO_LAYOUTS_STATE`,
-`NEMO_LAYOUTS_CONFIG` and `NEMO_LAYOUTS_DESKTOP` override the paths, which is how
+State lives in `~/.local/state/nemo-icon-layouts/`: `profiles/<key>/icons` plus
+`topology`, `pre-restore/` for `--undo`, and `lock`. `NEMO_ICON_LAYOUTS_STATE`,
+`NEMO_ICON_LAYOUTS_CONFIG` and `NEMO_ICON_LAYOUTS_DESKTOP` override the paths, which is how
 the tests drive a fake home.
 
 ## Limitations
@@ -147,9 +147,9 @@ the tests drive a fake home.
 ## Uninstall
 
 ```sh
-systemctl --user disable --now nemo-layouts-watch   # if you enabled it
+systemctl --user disable --now nemo-icon-layouts-watch   # if you enabled it
 make uninstall
-rm -rf ~/.local/state/nemo-layouts                  # profiles are yours to keep
+rm -rf ~/.local/state/nemo-icon-layouts                  # profiles are yours to keep
 ```
 
 ## License

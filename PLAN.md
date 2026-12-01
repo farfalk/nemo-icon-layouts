@@ -138,7 +138,7 @@ Tooling: `gio`, `xrandr`, `flock`, `gdbus`, `inotifywait`, `shellcheck 0.9.0`,
 | D4 | Restore in grid cells: `cell = round(px / pitch_saved)`, `pos = origin_now + cell * pitch_now`, clamped to the work area. Pitch computed from the formula at both ends. | Cells survive a resolution change; pixels alone is the XFCE failure mode. |
 | D5 | Unknown topology: `--restore` writes nothing, exits 3, names the profiles that do exist. The watcher says one line instead — "first time on `X`; your arrangement will be remembered" — and remembers it on departure. | Never-blank rule: a fresh default layout is indistinguishable from data loss. |
 | D6 | Apply by toggling `org.nemo.desktop show-desktop-icons`, waiting for exit, writing, toggling back. | Deletes the spawned-process orphan class from the debt audit. Cinnamon already owns the lifecycle. |
-| D7 | State in `~/.local/state/nemo-layouts/`; overrides via `NEMO_LAYOUTS_STATE`, `_CONFIG`, `_DESKTOP`. | Fake-home tests, no config file. Matches `distro-drift`'s override convention. |
+| D7 | State in `~/.local/state/nemo-icon-layouts/`; overrides via `NEMO_ICON_LAYOUTS_STATE`, `_CONFIG`, `_DESKTOP`. | Fake-home tests, no config file. Matches `distro-drift`'s override convention. |
 | D8 | One profile slot per topology plus a one-generation `.prev`. `--save` refuses to overwrite without `--force`; the automatic `--snapshot` always writes the current slot. | Explicit snapshot is the whole product, so the overwrite is the deliberate act. The automatic path must not trip that guard. |
 | D9 | No write unless `nemo-icon-view-auto-layout=false` on every `desktop-monitor-N`. | Otherwise the restore is a silent no-op and the save captures Nemo's own re-gridding. The fix is the desktop's auto-arrange toggle, not ours. |
 | D10 | `--undo` restores the pre-restore snapshot, one deep. | The snapshot is taken before every restore anyway, so undo is nearly free. |
@@ -234,7 +234,7 @@ What the write path turned out to be:
 
 `--watch` plus a systemd **user** unit. Departure capture with the D13 guard,
 settle wait, first-visit line, `ExecStop=` snapshot. A single-writer lock at
-`~/.local/state/nemo-layouts/lock`; `--check` warns when the compensator is
+`~/.local/state/nemo-icon-layouts/lock`; `--check` warns when the compensator is
 running rather than pretending the two exclude each other.
 
 Exit: after a real hotplug, positions match the target topology without typing
@@ -245,7 +245,7 @@ anything; `journalctl --user` shows one line per switch.
 → `watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1680x1050, restored`,
 then `watch: saved eDP-1-1=1680x1050`; replug → the reverse, then
 `watch: saved HDMI-0=1920x1080+eDP-1-1=1680x1050`. 15/15 file icons and
-`home`, `trash`, `computer` came back exactly. `systemd/nemo-layouts-watch.service`
+`home`, `trash`, `computer` came back exactly. `systemd/nemo-icon-layouts-watch.service`
 is a user unit with no `ExecStop=`.
 
 **Physical unplug, 2026-12-01 10:09, unit under `systemd --user`, `NRestarts=0`.**
@@ -365,7 +365,7 @@ Run before each phase exit.
 ## Open questions, with defaults
 
 - `.deb`: deferred with the flip condition above.
-- `skills/nemo-layouts/SKILL.md`: optional, following `distro-drift`. Not in v0.1.
+- `skills/nemo-icon-layouts/SKILL.md`: optional, following `distro-drift`. Not in v0.1.
 - Volume identity by UUID or mount path, so a relabel stops losing a position.
   v0.2.
 - `--json`: not built. A GUI or menu wrapper is the likely first consumer.

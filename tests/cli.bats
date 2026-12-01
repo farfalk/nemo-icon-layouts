@@ -1,18 +1,18 @@
 #!/usr/bin/env bats
 #
-# Tests for the parts of nemo-layouts that can be exercised without a desktop.
+# Tests for the parts of nemo-icon-layouts that can be exercised without a desktop.
 # A fake PATH supplies nemo, xrandr, gio, gsettings and pgrep, so every probe is
 # driven from a fixture rather than from whatever this machine happens to be
 # running. Nothing here touches the real keyfile, the real gvfs store or the
 # real desktop.
 
 setup() {
-    NL="${BATS_TEST_DIRNAME}/../nemo-layouts"
+    NL="${BATS_TEST_DIRNAME}/../nemo-icon-layouts"
     FIX="${BATS_TEST_TMPDIR}"
 
-    export NEMO_LAYOUTS_STATE="$FIX/state"
-    export NEMO_LAYOUTS_CONFIG="$FIX/nemo"
-    export NEMO_LAYOUTS_DESKTOP="$FIX/desktop"
+    export NEMO_ICON_LAYOUTS_STATE="$FIX/state"
+    export NEMO_ICON_LAYOUTS_CONFIG="$FIX/nemo"
+    export NEMO_ICON_LAYOUTS_DESKTOP="$FIX/desktop"
     export XDG_DATA_HOME="$FIX/data"
     export XDG_STATE_HOME="$FIX/xdg-state"
     export XDG_SESSION_TYPE=x11
@@ -20,9 +20,9 @@ setup() {
     export GSETTINGS_STATE="$FIX/gsettings.state"
     export XRANDR_MODE="$FIX/xrandr.mode"
 
-    P="$NEMO_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050"
+    P="$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050"
 
-    mkdir -p "$NEMO_LAYOUTS_CONFIG" "$NEMO_LAYOUTS_DESKTOP" \
+    mkdir -p "$NEMO_ICON_LAYOUTS_CONFIG" "$NEMO_ICON_LAYOUTS_DESKTOP" \
         "$XDG_DATA_HOME/gvfs-metadata" "$GIO_STORE"
     printf "'true'\n" >"$GSETTINGS_STATE"
     write_keyfile
@@ -30,7 +30,7 @@ setup() {
 }
 
 write_keyfile() {
-    cat >"$NEMO_LAYOUTS_CONFIG/desktop-metadata" <<'EOF'
+    cat >"$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata" <<'EOF'
 # keep me: a comment must survive every write
 [desktop-monitor-0]
 nemo-icon-view-keep-aligned=true
@@ -64,7 +64,7 @@ get_kf() {  # section, key
     awk -v s="$1" -v k="$2" '
         /^\[/ { sec = substr($0, 2, length($0) - 2) }
         sec == s && index($0, k "=") == 1 { print substr($0, length(k) + 2) }
-    ' "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    ' "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
 }
 
 set_kf() {  # section, key, value
@@ -72,8 +72,8 @@ set_kf() {  # section, key, value
         /^\[/ { sec = substr($0, 2, length($0) - 2) }
         sec == s && index($0, k "=") == 1 { print k "=" v; next }
         { print }
-    ' "$NEMO_LAYOUTS_CONFIG/desktop-metadata" >"$FIX/kf.tmp"
-    mv "$FIX/kf.tmp" "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    ' "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata" >"$FIX/kf.tmp"
+    mv "$FIX/kf.tmp" "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
 }
 
 store_key() { printf '%s' "$1" | tr '/' '%'; }
@@ -198,13 +198,13 @@ EOF
 @test "--version prints a semver-looking string" {
     run "$NL" --version
     [ "$status" -eq 0 ]
-    [[ "$output" =~ ^nemo-layouts\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+    [[ "$output" =~ ^nemo-icon-layouts\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
 
 @test "-V is equivalent to --version" {
     run "$NL" -V
     [ "$status" -eq 0 ]
-    [[ "$output" == "nemo-layouts "* ]]
+    [[ "$output" == "nemo-icon-layouts "* ]]
 }
 
 @test "--help exits 0 and lists the verbs, the flags and the exit codes" {
@@ -284,7 +284,7 @@ EOF
 }
 
 @test "--check fails when the keyfile is missing" {
-    rm -f "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    rm -f "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     run "$NL" --check
     [ "$status" -eq 1 ]
     [[ "$output" == *"desktop-metadata"* ]]
@@ -299,14 +299,14 @@ EOF
 
 @test "--check fails when auto-layout is on" {
     sed -i 's/^nemo-icon-view-auto-layout=false$/nemo-icon-view-auto-layout=true/' \
-        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+        "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     run "$NL" --check
     [ "$status" -eq 1 ]
     [[ "$output" == *"auto-layout=true"* ]]
 }
 
 @test "--check fails when the auto-layout key is absent, because Nemo defaults it on" {
-    sed -i '/^nemo-icon-view-auto-layout=/d' "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    sed -i '/^nemo-icon-view-auto-layout=/d' "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     run "$NL" --check
     [ "$status" -eq 1 ]
     [[ "$output" == *"defaults it on"* ]]
@@ -366,32 +366,32 @@ EOF
 
 @test "--save refuses when auto-arrange is on, and writes nothing" {
     sed -i 's/^nemo-icon-view-auto-layout=false$/nemo-icon-view-auto-layout=true/' \
-        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+        "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     run "$NL" --save
     [ "$status" -eq 1 ]
     [[ "$output" == *"auto-arrange"* ]]
-    [ ! -d "$NEMO_LAYOUTS_STATE" ]
+    [ ! -d "$NEMO_ICON_LAYOUTS_STATE" ]
 }
 
 @test "--restore --dry-run writes nothing and shows every write" {
     run "$NL" --save
     [ "$status" -eq 0 ]
-    before_kf=$(sha1sum <"$NEMO_LAYOUTS_CONFIG/desktop-metadata")
+    before_kf=$(sha1sum <"$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata")
     before_store=$(cat "$GIO_STORE"/* 2>/dev/null || true)
     run "$NL" --restore --dry-run
     [ "$status" -eq 0 ]
     [[ "$output" == *"would write 2 icons"* ]]
     [[ "$output" == *"keyfile [home] nemo-icon-position=46,198 monitor=0"* ]]
     [[ "$output" == *"drop nemo-icon-view-layout-timestamp"* ]]
-    [ "$(sha1sum <"$NEMO_LAYOUTS_CONFIG/desktop-metadata")" = "$before_kf" ]
+    [ "$(sha1sum <"$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata")" = "$before_kf" ]
     [ "$(cat "$GIO_STORE"/* 2>/dev/null || true)" = "$before_store" ]
 }
 
 @test "--restore --dry-run does not create the state directory" {
-    [ ! -d "$NEMO_LAYOUTS_STATE" ]
+    [ ! -d "$NEMO_ICON_LAYOUTS_STATE" ]
     run "$NL" --restore --dry-run
     [ "$status" -eq 3 ]
-    [ ! -d "$NEMO_LAYOUTS_STATE" ]
+    [ ! -d "$NEMO_ICON_LAYOUTS_STATE" ]
 }
 
 @test "--restore writes both stores back and drops the layout timestamp" {
@@ -406,7 +406,7 @@ EOF
     [ "$(get_kf home nemo-icon-position)" = "46,198" ]
     [ "$(get_kf home monitor)" = "0" ]
     [ "$(get_kf trash nemo-icon-position)" = "46,14" ]
-    ! grep -q '^nemo-icon-view-layout-timestamp=' "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+    ! grep -q '^nemo-icon-view-layout-timestamp=' "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     [ "$(cat "$GSETTINGS_STATE")" = "'true'" ]
 }
 
@@ -416,7 +416,7 @@ EOF
     run "$NL" --restore
     [ "$status" -eq 0 ]
     grep -qx '# keep me: a comment must survive every write' \
-        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+        "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     [ "$(get_kf desktop-monitor-0 desktop-grid-adjust)" = "98;92;" ]
     [ "$(get_kf desktop-monitor-0 nemo-icon-view-auto-layout)" = "false" ]
     [ "$(get_kf 'Old Stick.volume' nemo-icon-position)" = "46,478" ]
@@ -432,7 +432,7 @@ EOF
 @test "a position past the new grid is clamped into the last whole cell, not dropped" {
     # pitch goes 130x100 -> 260x200; y=900 is cell 9, and 9 cells no longer fit
     sed -i 's/^desktop-grid-adjust=98;92;$/desktop-grid-adjust=200;200;/' \
-        "$NEMO_LAYOUTS_CONFIG/desktop-metadata"
+        "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
     make_profile "$P" m 0 HDMI-0 130 100 1796107417 k home 46 900 0 1
     run "$NL" --restore
     [ "$status" -eq 0 ]
@@ -458,7 +458,7 @@ EOF
 }
 
 @test "a file icon round-trips through gvfs metadata" {
-    local note="$NEMO_LAYOUTS_DESKTOP/note.txt"
+    local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
     : >"$note"
     put_store "$note" metadata::nemo-icon-position 100,200
     put_store "$note" metadata::monitor 0
@@ -475,16 +475,16 @@ EOF
 }
 
 @test "a file with no stored position is left alone" {
-    : >"$NEMO_LAYOUTS_DESKTOP/plain.txt"
+    : >"$NEMO_ICON_LAYOUTS_DESKTOP/plain.txt"
     run "$NL" --save
     [ "$status" -eq 0 ]
     [[ "$output" == *"saved 2 icons"* ]]
 }
 
 @test "--restore on an unknown topology exits 3 and names what does exist" {
-    mkdir -p "$NEMO_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050"
+    mkdir -p "$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050"
     printf 'HDMI-0=2560x1440+eDP-1-1=1680x1050\n' \
-        >"$NEMO_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050/topology"
+        >"$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050/topology"
 
     run "$NL" --restore
     [ "$status" -eq 3 ]
@@ -495,7 +495,7 @@ EOF
 @test "--restore refuses when another instance holds the lock" {
     run "$NL" --save
     [ "$status" -eq 0 ]
-    exec 9>>"$NEMO_LAYOUTS_STATE/lock"
+    exec 9>>"$NEMO_ICON_LAYOUTS_STATE/lock"
     flock -n 9
     run "$NL" --restore
     exec 9>&-
@@ -536,16 +536,16 @@ EOF
 }
 
 @test "the user unit runs --watch, and carries no ExecStop the lock would break" {
-    local unit="${BATS_TEST_DIRNAME}/../systemd/nemo-layouts-watch.service"
+    local unit="${BATS_TEST_DIRNAME}/../systemd/nemo-icon-layouts-watch.service"
     [ -f "$unit" ]
-    grep -qx 'ExecStart=%h/.local/bin/nemo-layouts --watch' "$unit"
+    grep -qx 'ExecStart=%h/.local/bin/nemo-icon-layouts --watch' "$unit"
     ! grep -q '^ExecStop=' "$unit"
     grep -qx 'WantedBy=graphical-session.target' "$unit"
     grep -q 'lock' "$unit"
 }
 
 @test "--watch notices a topology change and restores that profile without being told" {
-    make_profile "$NEMO_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
         m 0 eDP-1-1 127 92 0 k home 300 400 0 1
 
     ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
@@ -571,5 +571,5 @@ EOF
     grep -q 'First time on eDP-1-1=1680x1050' "$FIX/watch.log"
     # and it then remembers the arrangement without being asked: on the next
     # tick the new topology has a profile of its own
-    [ -f "$NEMO_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050/icons" ]
+    [ -f "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050/icons" ]
 }

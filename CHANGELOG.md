@@ -24,7 +24,7 @@ Including a physical cable-out/cable-in round trip: both stores came back with
 - `--restore --dry-run`: every write printed, nothing written — not the keyfile,
   not gvfs, not the state directory, not the lock file.
 - `--undo`: the arrangement from before the last restore, one deep.
-- `--watch` plus `systemd/nemo-layouts-watch.service`: restore on every topology
+- `--watch` plus `systemd/nemo-icon-layouts-watch.service`: restore on every topology
   change, and keep the current arrangement stored as Nemo saves it.
 - Exit codes as API: `0` ok, `1` not manageable, `2` bad invocation, `3` no
   profile for this topology, `4` lock held, `5` overwrite refused, `6` desktop

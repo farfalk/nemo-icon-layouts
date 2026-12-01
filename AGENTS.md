@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Single Bash script (`nemo-layouts`) that saves and restores Nemo desktop icon
+Single Bash script (`nemo-icon-layouts`) that saves and restores Nemo desktop icon
 positions per display topology. No build step. User space, no root.
 
 ## Commands
@@ -9,12 +9,12 @@ positions per display topology. No build step. User space, no root.
 make check                        # shellcheck + bats — run before every commit
 make lint                         # shellcheck only
 make test                         # bats only
-./nemo-layouts --check            # dev copy
-make install                      # -> ~/.local/bin/nemo-layouts
+./nemo-icon-layouts --check            # dev copy
+make install                      # -> ~/.local/bin/nemo-icon-layouts
 ```
 
-Tests run against a fake `$HOME` built in `setup()`: `NEMO_LAYOUTS_STATE`,
-`NEMO_LAYOUTS_CONFIG`, `NEMO_LAYOUTS_DESKTOP`, `XDG_DATA_HOME`, and a `PATH`
+Tests run against a fake `$HOME` built in `setup()`: `NEMO_ICON_LAYOUTS_STATE`,
+`NEMO_ICON_LAYOUTS_CONFIG`, `NEMO_ICON_LAYOUTS_DESKTOP`, `XDG_DATA_HOME`, and a `PATH`
 that supplies stub `nemo` and `xrandr`. Tests must never read the real
 `~/.config/nemo/desktop-metadata` or the real gvfs store.
 

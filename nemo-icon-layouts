@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
 #
-# nemo-layouts — remember Nemo desktop icon positions per display topology
+# nemo-icon-layouts — remember Nemo desktop icon positions per display topology
 #
 # --check, --list, --version, --help and --dry-run inspect and write nothing.
 # Every other verb goes through one path: stop nemo-desktop, write both stores,
 # read the writes back, start nemo-desktop. --watch holds the lock across its
 # whole lifetime and does that on every topology change.
 #
-#   nemo-layouts --check              probe this machine, write nothing
-#   nemo-layouts --list               list the profiles in the state directory
-#   nemo-layouts --save               save the layout for this topology
-#   nemo-layouts --save --force       save, keeping the old one as .prev
-#   nemo-layouts --snapshot           save without the overwrite guard
-#   nemo-layouts --restore            put the saved layout back
-#   nemo-layouts --restore --dry-run  print every write, perform none
-#   nemo-layouts --undo               go back to before the last restore
-#   nemo-layouts --watch              stay up, restore on every topology change
-#   nemo-layouts --version
-#   nemo-layouts --help
+#   nemo-icon-layouts --check              probe this machine, write nothing
+#   nemo-icon-layouts --list               list the profiles in the state directory
+#   nemo-icon-layouts --save               save the layout for this topology
+#   nemo-icon-layouts --save --force       save, keeping the old one as .prev
+#   nemo-icon-layouts --snapshot           save without the overwrite guard
+#   nemo-icon-layouts --restore            put the saved layout back
+#   nemo-icon-layouts --restore --dry-run  print every write, perform none
+#   nemo-icon-layouts --undo               go back to before the last restore
+#   nemo-icon-layouts --watch              stay up, restore on every topology change
+#   nemo-icon-layouts --version
+#   nemo-icon-layouts --help
 #
 # Environment overrides, used by the tests:
-#   NEMO_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-layouts)
-#   NEMO_LAYOUTS_CONFIG    Nemo config dir   (default ~/.config/nemo)
-#   NEMO_LAYOUTS_DESKTOP   desktop directory (default: xdg-user-dir DESKTOP)
+#   NEMO_ICON_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-icon-layouts)
+#   NEMO_ICON_LAYOUTS_CONFIG    Nemo config dir   (default ~/.config/nemo)
+#   NEMO_ICON_LAYOUTS_DESKTOP   desktop directory (default: xdg-user-dir DESKTOP)
 #
 # NOTE ON `set -e`
 #   Deliberately not used. Most probes here are expected to fail on a machine
@@ -93,7 +93,7 @@ Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
   --watch     stay up, hold the lock, and restore on every topology change.
               Keeps the current arrangement stored as Nemo saves it, and warns
               once per topology when auto-arrange is on. The systemd user unit
-              runs this: systemd/nemo-layouts-watch.service.
+              runs this: systemd/nemo-icon-layouts-watch.service.
   --dry-run   with --restore or --undo: print every write, perform none.
   --force     with --save: replace the profile, keeping one generation.
   --version   print the version.
@@ -113,20 +113,20 @@ Exit codes
   7  a write did not read back
 
 Environment
-  NEMO_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-layouts)
-  NEMO_LAYOUTS_CONFIG    Nemo config dir   (default ~/.config/nemo)
-  NEMO_LAYOUTS_DESKTOP   desktop directory (default: xdg-user-dir DESKTOP)
+  NEMO_ICON_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-icon-layouts)
+  NEMO_ICON_LAYOUTS_CONFIG    Nemo config dir   (default ~/.config/nemo)
+  NEMO_ICON_LAYOUTS_DESKTOP   desktop directory (default: xdg-user-dir DESKTOP)
 EOF
 }
 
-config_dir()    { printf '%s' "${NEMO_LAYOUTS_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/nemo}"; }
+config_dir()    { printf '%s' "${NEMO_ICON_LAYOUTS_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/nemo}"; }
 keyfile_path()  { printf '%s/desktop-metadata' "$(config_dir)"; }
 gvfs_dir()      { printf '%s/gvfs-metadata' "${XDG_DATA_HOME:-${HOME:-}/.local/share}"; }
-state_dir()     { printf '%s' "${NEMO_LAYOUTS_STATE:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/nemo-layouts}"; }
+state_dir()     { printf '%s' "${NEMO_ICON_LAYOUTS_STATE:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/nemo-icon-layouts}"; }
 
 desktop_dir() {
-    if [ -n "${NEMO_LAYOUTS_DESKTOP:-}" ]; then
-        printf '%s' "$NEMO_LAYOUTS_DESKTOP"
+    if [ -n "${NEMO_ICON_LAYOUTS_DESKTOP:-}" ]; then
+        printf '%s' "$NEMO_ICON_LAYOUTS_DESKTOP"
     elif command -v xdg-user-dir >/dev/null 2>&1; then
         xdg-user-dir DESKTOP
     else
@@ -743,20 +743,20 @@ apply_dir() {  # dir, label
         return "$EX_OK"
     fi
 
-    CTL=$(mktemp "${TMPDIR:-/tmp}/nemo-layouts.XXXXXX") || { err 'mktemp failed'; return 1; }
+    CTL=$(mktemp "${TMPDIR:-/tmp}/nemo-icon-layouts.XXXXXX") || { err 'mktemp failed'; return 1; }
     printf '@\n' >"$CTL"
     [ "${#ctl[@]}" -eq 0 ] || printf '%s\n' "${ctl[@]}" >>"$CTL"
 
     desktop_stop || { err 'nemo-desktop did not stop; nothing was written'; return "$EX_NOSTOP"; }
     RESTART=1
 
-    if ! keyfile_apply "$CTL" "$kf" >"$kf.nemo-layouts.tmp"; then
-        rm -f "$kf.nemo-layouts.tmp"
+    if ! keyfile_apply "$CTL" "$kf" >"$kf.nemo-icon-layouts.tmp"; then
+        rm -f "$kf.nemo-icon-layouts.tmp"
         err "the keyfile rewrite failed; $kf is untouched"
         return 1
     fi
-    if ! mv -f "$kf.nemo-layouts.tmp" "$kf"; then
-        rm -f "$kf.nemo-layouts.tmp"
+    if ! mv -f "$kf.nemo-icon-layouts.tmp" "$kf"; then
+        rm -f "$kf.nemo-icon-layouts.tmp"
         err "cannot replace $kf"
         return 1
     fi
@@ -855,7 +855,7 @@ readonly SWEEP=3
 
 notify() {  # message; title is fixed, and a toast is never fatal
     command -v notify-send >/dev/null 2>&1 || return 0
-    notify-send -a nemo-layouts -i video-display 'Nemo desktop layout' "$1" >/dev/null 2>&1
+    notify-send -a nemo-icon-layouts -i video-display 'Nemo desktop layout' "$1" >/dev/null 2>&1
     return 0
 }
 
