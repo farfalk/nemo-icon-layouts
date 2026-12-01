@@ -259,6 +259,17 @@ disconnected` carries no `WxH+X+Y` token, so the same parser that ignores an
 its saved mode, so it matched the profile instead of arriving as a near miss.
 P3's exit criterion is met.
 
+**The rearrangement was kept too, which answers the grilling's A17.** Same
+session: the arrangement was changed with both screens attached, then unplugged
+and replugged. Four `watch: saved HDMI-0=...` lines at 10:11:02-12 record the
+change as it was made — every icon drop makes Nemo write the keyfile, and the
+watcher stores it, no `--save` typed. The profile's sha went `a33b44407549` →
+`b0a63ab48617`. Unplug at :33 restored eDP-1-1, replug at :45 restored the new
+two-monitor arrangement. Comparing all 24 profile records against the live
+desktop afterwards: 24/24 identical, including the filename that contains a
+literal `|`. What moved: the right-hand cluster two cells at pitch 127, and the
+six late-mounting specials from the left column to the second one.
+
 **Two deviations from D12/D13, both by evidence.**
 
 *No `udevadm`.* Two `xrandr` topology changes produced **zero** DRM uevents:
