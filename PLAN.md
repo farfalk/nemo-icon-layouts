@@ -248,6 +248,17 @@ then `watch: saved eDP-1-1=1680x1050`; replug → the reverse, then
 `home`, `trash`, `computer` came back exactly. `systemd/nemo-layouts-watch.service`
 is a user unit with no `ExecStop=`.
 
+**Physical unplug, 2026-12-01 10:09, unit under `systemd --user`, `NRestarts=0`.**
+Cable out: `watch: ... -> eDP-1-1=1680x1050, restored` at :01, `watch: saved
+eDP-1-1=1680x1050` at :04. Cable back in: the reverse at :09, saved at :13. A
+snapshot of both stores taken before the unplug and after the replug differed in
+**0 of 37 records**. Two things this proved that an `xrandr` toggle could not: a
+physically disconnected output never enters the topology key (`HDMI-0
+disconnected` carries no `WxH+X+Y` token, so the same parser that ignores an
+`--off` output ignores an unplugged one), and Cinnamon brought the output back at
+its saved mode, so it matched the profile instead of arriving as a near miss.
+P3's exit criterion is met.
+
 **Two deviations from D12/D13, both by evidence.**
 
 *No `udevadm`.* Two `xrandr` topology changes produced **zero** DRM uevents:

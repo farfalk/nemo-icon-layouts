@@ -7,6 +7,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 Everything below was verified on the machine it was written for: Nemo 6.6.3,
 Cinnamon, X11, `HDMI-0 1920x1080` plus `eDP-1-1 1680x1050`, 24 desktop icons.
+Including a physical cable-out/cable-in round trip: both stores came back with
+0 of 37 records different.
 
 ### Added
 
