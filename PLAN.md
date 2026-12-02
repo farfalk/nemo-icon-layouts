@@ -135,19 +135,20 @@ Tooling: `gio`, `xrandr`, `flock`, `gdbus`, `inotifywait`, `shellcheck 0.9.0`,
 | D1 | One Bash script, no Python helper. Keyfile edits by awk line surgery; `gio` for gvfs. | `GLib.KeyFile` round-trips values but not bytes or comments. Line surgery is the conservative choice for a file Nemo also rewrites. |
 | D2 | A profile is one NUL-delimited record stream per topology, read with `mapfile -d ''`. | Filenames may contain newlines or tabs; `jq` is not installed. |
 | D3 | Topology identity = sorted `connector=WxH` pairs. Offsets, arrangement and geometry are payload, not identity. Over 180 chars → `sha1sum`, full key stored inside the profile. | Connector names survive index renumbering. Offsets move with panels and scaling, and XFCE's bug 11266 is exactly a one-pixel key miss. |
-| D4 | Restore in grid cells: `cell = round(px / pitch_saved)`, `pos = origin_now + cell * pitch_now`, clamped to the work area. Pitch computed from the formula at both ends. | Cells survive a resolution change; pixels alone is the XFCE failure mode. |
-| D5 | Unknown topology: `--restore` writes nothing, exits 3, names the profiles that do exist. The watcher says one line instead — "first time on `X`; your arrangement will be remembered" — and remembers it on departure. | Never-blank rule: a fresh default layout is indistinguishable from data loss. |
+| D4 | Two rules, chosen by whether the pitch changed. Same pitch: the pixel comes back verbatim, off-grid included. Changed pitch: `cell = px / pitch_saved`, `pos = phase + cell * pitch_now`, staying inside the last whole cell. | Cells survive a resolution change; pixels alone is the XFCE failure mode. But at an unchanged pitch a pixel is already a cell, and P0 proved Nemo honours an off-grid one verbatim — transforming it there would only perturb a layout that was right. |
+| D5 | Unknown topology — now meaning an unknown *connector set*, since another resolution of the same screens is D17 — `--restore` writes nothing, exits 3, names the profiles that do exist. The watcher says one line instead — "first time on `X`; your arrangement will be remembered" — and remembers it on departure. | Never-blank rule: a fresh default layout is indistinguishable from data loss. |
 | D6 | Apply by toggling `org.nemo.desktop show-desktop-icons`, waiting for exit, writing, toggling back. | Deletes the spawned-process orphan class from the debt audit. Cinnamon already owns the lifecycle. |
 | D7 | State in `~/.local/state/nemo-icon-layouts/`; overrides via `NEMO_ICON_LAYOUTS_STATE`, `_CONFIG`, `_DESKTOP`. | Fake-home tests, no config file. Matches `distro-drift`'s override convention. |
 | D8 | One profile slot per topology plus a one-generation `.prev`. `--save` refuses to overwrite without `--force`; the automatic `--snapshot` always writes the current slot. | Explicit snapshot is the whole product, so the overwrite is the deliberate act. The automatic path must not trip that guard. |
 | D9 | No write unless `nemo-icon-view-auto-layout=false` on every `desktop-monitor-N`. | Otherwise the restore is a silent no-op and the save captures Nemo's own re-gridding. The fix is the desktop's auto-arrange toggle, not ours. |
 | D10 | `--undo` restores the pre-restore snapshot, one deep. | The snapshot is taken before every restore anyway, so undo is nearly free. |
-| D11 | stderr and exit codes in the CLI. `notify-send` only from the watcher, and only for unknown topology, near-miss and auto-layout. | A toast you cannot act on is noise, and it is how a daemon gets muted. |
+| D11 | stderr and exit codes in the CLI. `notify-send` only from the watcher, and only for an unknown topology and auto-layout. | A toast you cannot act on is noise, and it is how a daemon gets muted. A near miss is no longer toasted because it is no longer a failure: it restores. |
 | D12 | Own systemd user unit: `udevadm monitor --subsystem-match=drm` plus a slow `xrandr` sweep as backstop. | `cinnamon-panel-hotplug.service` exists for a different bug with an upstream fix; the day it is deleted, icon restore would die with it. |
 | D13 | Departure snapshot only while `nemo-icon-view-layout-timestamp` still equals the value recorded at the last settle; otherwise skip and log. Plus `ExecStop=` for session end. | Nemo reacts to the same hotplug event we do. Without the check we can capture the new topology's scramble into the old topology's slot. |
 | D14 | Specials included. Volume identity is the label, with its consequences documented. | Deleting the layout key makes them honourable for free. Label-keyed identity is a known limitation, deferred to v0.2. |
-| D15 | Icons absent from the profile stay where Nemo puts them. Profile icons whose file is gone are skipped. | Nemo already collision-resolves. A second placement algorithm is a second thing to test at 5,000 icons. |
-| D16 | Exit codes are API from P1: 0 ok, 1 not applicable, 3 unknown or near-miss topology, 4 lock held, 5 overwrite refused, 6 desktop did not exit, 7 write verification failed. | `distro-drift` treats `--diff`'s status as API. Same discipline. |
+| D15 | Icons absent from the profile stay where Nemo puts them. Profile icons whose file is gone are skipped. | Nemo already collision-resolves. A second placement algorithm is a second thing to test at 5,000 icons. The one exception is D17, where we must place every icon or one disappears off-screen. |
+| D17 | A resolution change on the same connector set restores the nearest profile (`resolve_profile`: exact, then the panel's old index, then the connector set), placing **every** icon in it; what no longer fits is folded into the first free cell of the grid that exists now. | Leaving an icon out is not neutral: its section keeps an out-of-range position, and the restore deletes the layout gate, so Nemo honours it and draws the icon off-screen. Folding onto an occupied cell loses one of the two. This is Windows' outcome — everything visible — without Windows' silent repack of the icons that did fit. |
+| D16 | Exit codes are API from P1: 0 ok, 1 not applicable, 3 no profile for this topology, 4 lock held, 5 overwrite refused, 6 desktop did not exit, 7 write verification failed. | `distro-drift` treats `--diff`'s status as API. Same discipline. |
 
 ## Phases
 
@@ -223,7 +224,10 @@ What the write path turned out to be:
   saved icon whose connector is not connected is skipped, not lost.
 - `map_pos` recovers the grid phase as `px % pitch`, so a resolution change moves
   icons by whole cells and keeps their column offsets. At an unchanged pitch
-  nothing is transformed: P0 proved an off-grid pixel survives verbatim.
+  nothing is transformed: P0 proved an off-grid pixel survives verbatim. `fit_pos`
+  then makes a near-miss restore total: 24 icons at pitch 127 on a 1680-wide
+  screen hold 13 columns, a 1440-wide one holds 10, and the three that no longer
+  fit go to the first free cell rather than onto the neighbours that do.
 - The stale-section filter from `--check` is the capture filter too. Nemo never
   deletes a volume section, so a profile carrying all 22 would restore a year of
   history over the live layout.

@@ -42,8 +42,9 @@ not running Nemo, and `--check` exists to report which one failed. `set -u` and
 with `if !`.
 
 **Exit codes are API.** 0 ok, 1 cannot be managed here, 2 bad invocation,
-3 unknown or near-miss topology, 4 lock held, 5 refusing to overwrite,
-6 the desktop did not exit, 7 a write did not verify. Do not renumber.
+3 no profile for this topology (no profile, or none for these connectors),
+4 lock held, 5 refusing to overwrite, 6 the desktop did not exit, 7 a write did
+not verify. Do not renumber.
 
 **The gate to honour a stored position is the absence of
 `nemo-icon-view-layout-timestamp`,** per `docs/timestamp-gate.md`. Deleting that
@@ -164,6 +165,22 @@ trailing `-N` on `eDP-*` when it looks a profile up, and only there — `DP-1-5`
 and `DP-1-6` are genuinely different connectors, so nothing else is collapsed.
 Saves still go through `profile_dir`, so a renamed output gains its own directory
 on the next save and the old one stays as history.
+
+**A resolution change is not a different desktop.** The key carries the
+resolution, so a panel that comes back at 1440x900 matches no profile — that is
+what `resolve_profile` is for: exact, then the panel's old index, then the same
+*connector set*. A near-miss restore places **every** icon in the profile, and
+that is not a nicety: an icon left out keeps whatever out-of-range position its
+section already holds, and the restore deletes the layout gate, so Nemo honours
+that position and draws the icon off the screen. What no longer fits is folded
+into the first free cell of the grid that exists now (`fit_pos`), never onto a
+cell another icon already holds. The user's rule, verbatim: every icon visible
+before a resolution change is visible after it, none lost, none gained. That is
+also what Windows does, minus its silent repack of the icons that *did* fit.
+
+`fit_pos` must not be called in a command substitution: it records the cells it
+has given out in `FIT_USED`, and a subshell throws that away, so every folded
+icon would land in the same cell.
 
 **Late-appearing specials cannot be placed, ever.** `is_transient` is true for
 every `NemoDesktopLink` with `keep_aligned` on, after the load. A share that

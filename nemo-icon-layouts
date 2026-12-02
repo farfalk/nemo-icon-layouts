@@ -50,6 +50,8 @@ FORCE=0
 RESTART=0
 CTL=''
 GV=()
+PROFILE_DIR=''
+PROFILE_NEAR=0
 
 say() { printf '%s\n' "$*"; }
 row() { printf '  %-14s %s\n' "$1" "$2"; }
@@ -439,6 +441,60 @@ map_pos() {
     printf '%d' "$px"
 }
 
+# Cells already given out by the restore in progress, as "x,y". A near-miss
+# restore places every icon, so two of them can fold onto the same cell.
+declare -A FIT_USED=()
+FIT_X=0
+FIT_Y=0
+FIT_MOVED=0
+
+# Only for a near-miss restore: the profile was written for another geometry of
+# the same screens, so a position is still a cell but the grid may be smaller.
+# An icon left out keeps whatever out-of-range position its section already
+# holds, and the restore deletes the layout gate, so Nemo would honour that
+# verbatim and draw it off the screen. So nothing is dropped: an icon that no
+# longer fits is folded into the first free cell of the grid that exists now,
+# and reported as moved. The result is in FIT_X/FIT_Y rather than on stdout,
+# because the cells already used have to survive the call.
+fit_pos() {  # x, y, pitch_x, pitch_y, w, h
+    local x=$1 y=$2 px=$3 py=$4 w=$5 h=$6
+    local phx phy maxk maxr k r
+    FIT_MOVED=0
+    phx=$((x % px))
+    phy=$((y % py))
+    maxk=$(((w - px - phx) / px))
+    maxr=$(((h - py - phy) / py))
+    if [ "$x" -le "$((phx + maxk * px))" ] && [ "$y" -le "$((phy + maxr * py))" ] &&
+        [ -z "${FIT_USED["$x,$y"]:-}" ]; then
+        FIT_USED[$x,$y]=1
+        FIT_X=$x
+        FIT_Y=$y
+        return 0
+    fi
+    k=0
+    while [ "$k" -le "$maxk" ]; do
+        r=0
+        while [ "$r" -le "$maxr" ]; do
+            x=$((phx + k * px))
+            y=$((phy + r * py))
+            if [ -z "${FIT_USED["$x,$y"]:-}" ]; then
+                FIT_USED[$x,$y]=1
+                FIT_X=$x
+                FIT_Y=$y
+                FIT_MOVED=1
+                return 0
+            fi
+            r=$((r + 1))
+        done
+        k=$((k + 1))
+    done
+    # A grid too small to hold the profile: overlap the first cell rather than
+    # write a position Nemo cannot render.
+    FIT_X=$phx
+    FIT_Y=$phy
+    FIT_MOVED=1
+}
+
 gio_get() { gio info -a "$2" "$1" 2>/dev/null | sed -n "s/^[[:space:]]*$2: //p"; }
 
 # "<x>,<y> <monitor> <scale>" when the file has a stored position, else nothing.
@@ -548,6 +604,45 @@ existing_profile_dir() {  # key
         fi
     done
     return 1
+}
+
+# The connector set of a key, with the internal panel's driver index collapsed,
+# so a profile written for 1680x1050 still describes the same screens as one
+# written for 1440x900 on the same connector.
+conns_norm() {  # key
+    conns_only "$1" | tr '+' '\n' | while read -r c; do normalise_conn "$c"; done |
+        sort | paste -sd+ -
+}
+
+# The profile to restore for a key: exact, then the same key under the panel's
+# old name, then the same screens at another resolution. The last is what makes a
+# mode fallback survivable: the panel comes back at 1440x900, the key carries the
+# resolution, and without this the whole arrangement is unreachable and every
+# icon is skipped. PROFILE_NEAR tells the caller that positions were saved under
+# another geometry and must be fitted to this one; the newest such profile wins.
+resolve_profile() {  # key -> PROFILE_DIR, PROFILE_NEAR
+    local d name t best='' best_t=0
+    PROFILE_NEAR=0
+    if d=$(existing_profile_dir "$1"); then
+        PROFILE_DIR=$d
+        return 0
+    fi
+    for d in "$(state_dir)"/profiles/*; do
+        [ -f "$d/icons" ] || continue
+        # the directory name is the key that produced it, so it is the identity;
+        # the topology file inside is a copy that a hand-written profile may not
+        # even hold a key in
+        name=${d##*/}
+        [ "$(conns_norm "$name")" = "$(conns_norm "$1")" ] || continue
+        t=$(stat -c %Y "$d/icons" 2>/dev/null) || t=0
+        if [ "$t" -gt "$best_t" ]; then
+            best=$d
+            best_t=$t
+        fi
+    done
+    [ -n "$best" ] || return 1
+    PROFILE_DIR=$best
+    PROFILE_NEAR=1
 }
 
 # One writer at a time, held across the whole stop-write-start sequence.
@@ -683,7 +778,7 @@ conns_only() { printf '%s' "$1" | tr '+' '\n' | sed 's/=.*//' | sort | paste -sd
 # D5: never guess, and never write a default layout that is indistinguishable
 # from data loss. Name what does exist, including the near miss.
 list_available() {
-    local cur=$1 d key n=0
+    local d key n=0
     if [ ! -d "$(state_dir)/profiles" ]; then
         say '  no profiles saved yet'
         return 0
@@ -695,9 +790,6 @@ list_available() {
         key=$(cat "$d/topology" 2>/dev/null || true)
         if [ -z "${key:-}" ]; then key=$(basename "$d"); fi
         say "  $key"
-        if [ "$(conns_only "$key")" = "$(conns_only "$cur")" ]; then
-            say '    ^ same connectors, different resolution: near miss, not a match'
-        fi
     done
     if [ "$n" -eq 0 ]; then say '  no profiles saved yet'; fi
 }
@@ -727,8 +819,11 @@ verify_writes() {
 # Stop, write, read back, start.
 apply_dir() {  # dir, label
     local kf i=0 kind name sx sy mon sc conn ci w h nb nx ny kk=0 nf=0 skipped=0 out
+    local px py moved=0
     local -A M_CONN=() M_PX=() M_PY=()
     local -a tok=() ctl=()
+
+    FIT_USED=()
 
     kf=$(keyfile_path)
     GV=()
@@ -763,8 +858,16 @@ apply_dir() {  # dir, label
         fi
         read -r ci w h <<<"$out"
         nb=$(pitch_now "$kf" "$ci")
-        nx=$(map_pos "$sx" "${M_PX[$mon]:-0}" "${nb%x*}" "$((w - ${nb%x*}))")
-        ny=$(map_pos "$sy" "${M_PY[$mon]:-0}" "${nb#*x}" "$((h - ${nb#*x*}))")
+        px=${nb%x*}
+        py=${nb#*x}
+        nx=$(map_pos "$sx" "${M_PX[$mon]:-0}" "$px" "$((w - px))")
+        ny=$(map_pos "$sy" "${M_PY[$mon]:-0}" "$py" "$((h - py))")
+        if [ "$PROFILE_NEAR" -eq 1 ]; then
+            fit_pos "$nx" "$ny" "$px" "$py" "$w" "$h"
+            nx=$FIT_X
+            ny=$FIT_Y
+            [ "$FIT_MOVED" -eq 0 ] || moved=$((moved + 1))
+        fi
 
         if [ "$kind" = k ]; then
             ctl+=("$(printf '%s\t%s,%s\t%s\t%s' "$name" "$nx" "$ny" "$ci" "${sc:-1}")")
@@ -776,6 +879,9 @@ apply_dir() {  # dir, label
     done
 
     say "profile:  $2 — $(cat "$1/topology" 2>/dev/null), $kk keyfile + $nf file icons, $skipped skipped"
+    if [ "$PROFILE_NEAR" -eq 1 ]; then
+        say "  restored from another resolution: $moved of $((kk + nf)) icons folded to fit this screen"
+    fi
 
     if [ "$DRY" -eq 1 ]; then
         say "would write $((kk + nf)) icons:"
@@ -870,13 +976,18 @@ run_apply() {  # restore | undo
 
     if [ "$verb" = restore ]; then
         key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
-        if ! dir=$(existing_profile_dir "$key"); then
+        if ! resolve_profile "$key"; then
             err "no profile for $key"
             list_available "$key"
             return "$EX_TOPO"
         fi
+        dir=$PROFILE_DIR
+        if [ "$PROFILE_NEAR" -eq 1 ]; then
+            say "no profile for $key: the same screens are saved as $(basename "$dir"), at another resolution"
+        fi
     else
         dir="$sd/pre-restore"
+        PROFILE_NEAR=0
         if [ ! -f "$dir/icons" ]; then
             err 'nothing to undo: no restore has run since the state directory was created'
             return "$EX_TOPO"
@@ -1007,10 +1118,15 @@ watch_switch() {
         say "watch: every connected output has a mode"
     fi
 
-    if dir=$(existing_profile_dir "$key"); then
+    if resolve_profile "$key"; then
+        dir=$PROFILE_DIR
         snapshot_to "$(state_dir)/pre-restore" || err 'watch: could not snapshot before the restore'
         if apply_dir "$dir" restore; then
-            say "watch: $WATCH_KEY -> $key, restored"
+            if [ "$PROFILE_NEAR" -eq 1 ]; then
+                say "watch: $WATCH_KEY -> $key, restored from $(basename "$dir") at another resolution"
+            else
+                say "watch: $WATCH_KEY -> $key, restored"
+            fi
         else
             err "watch: restoring $key failed"
         fi

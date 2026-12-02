@@ -41,6 +41,14 @@ came back at those exact coordinates after a replug and a second unplug at
 
 ### Fixed
 
+- A panel that comes back at a different resolution was not restorable at all:
+  the key carries the resolution, so the profile for the same screens at 1440x900
+  matched nothing and every icon in it was skipped. A restore now falls back to
+  the newest profile with the same connector set, and places **every** icon in
+  it — what no longer fits is folded into a free cell of the smaller grid, never
+  onto a neighbour, never left off the screen. A resolution change alone loses no
+  icon and gains none. At an unchanged pitch an exact profile is still honoured
+  pixel for pixel, so the live lattice keeps its column phase.
 - A profile saved under `eDP-1-1` is still found after the driver renumbers the
   panel to `eDP-1-2`, which it did across a resume with the cable untouched. The
   output index is ignored when looking a profile up, and only for `eDP-*`.

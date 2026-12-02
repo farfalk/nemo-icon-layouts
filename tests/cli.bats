@@ -126,7 +126,8 @@ echo "nemo 6.6.3"
 EOF
     cat >"$PH/xrandr" <<'EOF'
 #!/bin/sh
-# two outputs by default; "one" in $XRANDR_MODE is the unplugged topology, and
+# two outputs by default; "one" in $XRANDR_MODE is the unplugged topology,
+# "fallback" is the panel alone at a mode X picked instead of 1680x1050, and
 # "renamed" is the same two outputs with the internal panel renumbered by the
 # driver, which is what a resume did on 2026-12-02
 if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = renamed ]; then
@@ -146,6 +147,16 @@ Screen 0: minimum 8 x 8, current 1680 x 1050, maximum 32767 x 32767
 HDMI-0 connected (normal left inverted right x axis y axis) 598mm x 336mm
 eDP-1-2 connected primary 1680x1050+0+0 (normal left inverted right x axis y axis) 340mm x 220mm
    1680x1050     60.00*+
+DP-1 disconnected (normal left inverted right x axis y axis)
+OUT
+    exit 0
+fi
+if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = fallback ]; then
+    cat <<'OUT'
+Screen 0: minimum 8 x 8, current 1440 x 900, maximum 32767 x 32767
+HDMI-0 connected (normal left inverted right x axis y axis) 598mm x 336mm
+eDP-1-1 connected primary 1440x900+0+0 (normal left inverted right x axis y axis) 340mm x 220mm
+   1440x900      60.00*+
 DP-1 disconnected (normal left inverted right x axis y axis)
 OUT
     exit 0
@@ -537,14 +548,85 @@ EOF
 }
 
 @test "--restore on an unknown topology exits 3 and names what does exist" {
-    mkdir -p "$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050"
-    printf 'HDMI-0=2560x1440+eDP-1-1=1680x1050\n' \
-        >"$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=2560x1440+eDP-1-1=1680x1050/topology"
+    # a different connector set, not just a different resolution: the same
+    # screens at another mode is now a fallback restore, not a refusal
+    mkdir -p "$NEMO_ICON_LAYOUTS_STATE/profiles/DP-9=2560x1440"
+    printf 'DP-9=2560x1440\n' >"$NEMO_ICON_LAYOUTS_STATE/profiles/DP-9=2560x1440/topology"
 
     run "$NL" --restore
     [ "$status" -eq 3 ]
-    [[ "$output" == *"HDMI-0=2560x1440+eDP-1-1=1680x1050"* ]]
-    [[ "$output" == *"near miss"* ]]
+    [[ "$output" == *"DP-9=2560x1440"* ]]
+}
+
+@test "a fallback mode on the same screens restores every icon, folding only what no longer fits" {
+    # saved at 1680x1050; the panel comes back at 1440x900. 1570 is past the last
+    # whole cell of a 1440-wide screen, so it must move -- but it must stay on the
+    # desktop: an icon left out keeps an out-of-range position, and the restore
+    # deletes the layout gate, so Nemo would honour it and hide the icon.
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+        m 0 eDP-1-1 127 92 0 k home 46 198 0 1 k trash 1570 383 0 1
+    printf 'fallback\n' >"$XRANDR_MODE"
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no profile for eDP-1-1=1440x900"* ]]
+    [[ "$output" == *"folded to fit"* ]]
+    [ "$(get_kf home nemo-icon-position)" = "46,198" ]
+    # folded into a free cell, not onto home's: two icons in one cell is how a
+    # restore loses one of them
+    pos=$(get_kf trash nemo-icon-position)
+    [ "$pos" != "46,198" ]
+    [ "$pos" != "1570,383" ]
+    [[ "$pos" =~ ^([0-9]+),([0-9]+)$ ]]
+    [ "${BASH_REMATCH[1]}" -le 1313 ]
+}
+
+@test "a fallback leaves no icon off the screen and stacks no two in one cell" {
+    # 13 columns of a 1680-wide screen; a 1440-wide one holds 10, so three must
+    # move. Every one of them must still be somewhere Nemo can draw, and none may
+    # land on a cell another icon already holds.
+    local i out args=()
+    for i in $(seq 0 12); do args+=(k "s$i" $((53 + i * 127)) 45 0 1); done
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+        m 0 eDP-1-1 127 92 0 "${args[@]}"
+    printf 'fallback\n' >"$XRANDR_MODE"
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"3 of 13 icons folded to fit"* ]]
+
+    out=$(awk -F= '/^\[s[0-9]+\]/{ getline; print $2 }' \
+        "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata")
+    [ "$(printf '%s\n' "$out" | grep -c .)" -eq 13 ]
+    # inside the 1440x900 screen, given the 127x92 pitch: last whole cell is 1313
+    printf '%s\n' "$out" | awk -F, '$1 > 1313 || $2 > 808 { bad = 1 } END { exit bad + 0 }'
+    [ -z "$(printf '%s\n' "$out" | sort | uniq -d)" ]
+}
+
+
+@test "an exact profile is not displaced by a nearer-looking one at another resolution" {
+    make_profile "$P" m 0 HDMI-0 127 92 0 m 1 eDP-1-1 127 92 0 k home 300 400 0 1
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1440x900" \
+        m 0 HDMI-0 127 92 0 k home 900 500 0 1
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"folded to fit"* ]]
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
+}
+
+@test "at the same resolution nothing is folded, so an off-grid pixel is untouched" {
+    make_profile "$P" m 0 HDMI-0 127 92 0 m 1 eDP-1-1 127 92 0 \
+        k home 1570 383 0 1 k trash 1800 1000 0 1
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"folded to fit"* ]]
+    # 1800,1000 is past the last whole cell of a 1920x1080 screen, and an exact
+    # profile is still honoured verbatim: that is the rule that keeps the live
+    # lattice's column phase, and fitting only exists because the geometry changed
+    [ "$(get_kf home nemo-icon-position)" = "1570,383" ]
+    [ "$(get_kf trash nemo-icon-position)" = "1800,1000" ]
 }
 
 @test "--restore refuses when another instance holds the lock" {
@@ -734,6 +816,23 @@ EOF
     [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 
     stop_watch
+}
+
+@test "--watch survives the panel coming back at another mode" {
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+        m 0 eDP-1-1 127 92 0 k home 300 400 0 1 k trash 1570 383 0 1
+
+    ( sleep 4; printf 'fallback\n' >"$XRANDR_MODE" ) &
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 13
+    stop_watch
+
+    # without the fallback lookup this is "First time on eDP-1-1=1440x900" and
+    # the arrangement stays unreachable while the panel is in fallback
+    grep -q 'watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1440x900, restored from eDP-1-1=1680x1050' "$FIX/watch.log"
+    grep -q 'folded to fit' "$FIX/watch.log"
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 }
 
 @test "a profile written under the old panel name restores onto the renumbered one" {
