@@ -394,11 +394,21 @@ load_outputs() {
     [ "$OUT_N" -gt 0 ]
 }
 
+# The output index of the internal panel is not identity: eDP-1-1 and eDP-1-2
+# are the same physical screen, and the nvidia provider renumbers it across a
+# resume. Only eDP is collapsed — DP-1-5 and DP-1-6 are different connectors.
+normalise_conn() {
+    printf '%s' "$1" | sed -E 's/^(eDP-[0-9]+)-[0-9]+$/\1/'
+}
+
 # "<index> <W> <H>" for a connector, or nothing when it is not connected now.
+# A profile written under the old panel name must still resolve, or every icon
+# in it is skipped as "not connected" (2026-12-02 16:27: 23 skipped, 0 restored).
 mon_of() {
     local i=0
     while [ "$i" -lt "${OUT_N:-0}" ]; do
-        if [ "${OUT_CONN[i]}" = "$1" ]; then
+        if [ "${OUT_CONN[i]}" = "$1" ] ||
+            [ "$(normalise_conn "${OUT_CONN[i]}")" = "$(normalise_conn "$1")" ]; then
             printf '%s %s %s' "$i" "${OUT_W[i]}" "${OUT_H[i]}"
             return 0
         fi

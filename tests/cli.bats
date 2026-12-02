@@ -140,6 +140,16 @@ DP-1 disconnected (normal left inverted right x axis y axis)
 OUT
     exit 0
 fi
+if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = renamedone ]; then
+    cat <<'OUT'
+Screen 0: minimum 8 x 8, current 1680 x 1050, maximum 32767 x 32767
+HDMI-0 connected (normal left inverted right x axis y axis) 598mm x 336mm
+eDP-1-2 connected primary 1680x1050+0+0 (normal left inverted right x axis y axis) 340mm x 220mm
+   1680x1050     60.00*+
+DP-1 disconnected (normal left inverted right x axis y axis)
+OUT
+    exit 0
+fi
 if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = one ]; then
     cat <<'OUT'
 Screen 0: minimum 8 x 8, current 1680 x 1050, maximum 32767 x 32767
@@ -724,4 +734,17 @@ EOF
     [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 
     stop_watch
+}
+
+@test "a profile written under the old panel name restores onto the renumbered one" {
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
+        m 0 eDP-1-1 127 92 0 k home 300 400 0 1
+    printf 'renamedone\n' >"$XRANDR_MODE"
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    # not "skip home: eDP-1-1 is not connected": every icon in the profile must
+    # resolve, which is what failed live at 2026-12-02 16:27
+    [[ "$output" != *"is not connected"* ]]
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 }
