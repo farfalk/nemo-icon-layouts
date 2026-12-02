@@ -133,6 +133,22 @@ only while every *present* monitor carries a layout stamp (until Nemo re-stamps,
 unplugged output keeps no stamp, which is why the check is over live monitors
 only.
 
+**Both stores are watched, and nothing is marked seen before it is saved.** A
+special's drop writes the keyfile; a *file* icon's position lives in
+`gvfs-metadata/home`, and a file-only drag may never touch the keyfile. So
+`watch_store` stats both, and assigns the seen-state only after `snapshot_to`
+succeeds: a change seen while `nemo-desktop` is restarting must be retried on the
+next tick. Marking it first loses a hand-made arrangement silently, which is how
+2026-12-01's 10:29 realignment disappeared.
+
+**A wake is not an unplug.** `sleep` does not advance while the machine is
+suspended, the wall clock does, so a tick more than `SUSPEND_GAP` (30 s) after
+the previous one opens a `WAKE_QUIET` (15 s) window in which the topology is not
+acted on: xrandr comes back before the GPU has finished detecting outputs, and a
+half-detected topology is indistinguishable from a pulled cable. Each switch logs
+whether a connector is still connected without a mode, or that every connected
+output has one — that line is what separates a slept display from an unplug.
+
 **Late-appearing specials cannot be placed, ever.** `is_transient` is true for
 every `NemoDesktopLink` with `keep_aligned` on, after the load. A share that
 mounts later, or `network://`, gets Nemo's own cell and the section is rewritten

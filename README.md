@@ -106,7 +106,7 @@ nemo-icon-layouts --save --force           # replace it, keeping one generation
 nemo-icon-layouts --restore                # put it back
 nemo-icon-layouts --restore --dry-run      # print every write, perform none
 nemo-icon-layouts --undo                   # back to before the last restore
-nemo-icon-layouts --watch                  # stay up, restore on every topology change
+nemo-icon-layouts --watch                  # stay up: restore on a switch, keep this one saved
 ```
 
 `--check`, `--list`, `--version`, `--help` and `--dry-run` write nothing at all.

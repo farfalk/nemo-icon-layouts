@@ -270,6 +270,45 @@ desktop afterwards: 24/24 identical, including the filename that contains a
 literal `|`. What moved: the right-hand cluster two cells at pitch 127, and the
 six late-mounting specials from the left column to the second one.
 
+**Correction, same day: the generalisation above was wrong.** Those 10:11
+captures were specials, and a special's drop does write the keyfile. A *file*
+icon's position lives in the gvfs metadata store instead, and that build stat'ed
+only the keyfile, so a hand rearrangement of the file icons was never saved. The
+proof is the 10:29 attempt that failed: no `saved eDP-1-1` between 10:28:35 and
+the switch at 10:29:40, so the realignment was dropped and the profile handed
+back hours later still carried the old split. `1baa0d7` fixes it: `watch_store`
+stats both stores and assigns the seen-state only after the snapshot succeeds.
+
+**Re-verified 17:05-17:45 with that fix, live, four points.** Unplug at 17:05:33
+(`every connected output has a mode`, so a real disconnect) restored the stored
+laptop profile unchanged — specials at x 53/180 with y ≡ 45, files at x ≡ 46 with
+y = 14/15, the 30 px / 7 px split delivered from storage. The split was then
+removed by hand: the 15 file icons moved onto the specials' lattice, and
+`watch: saved eDP-1-1=1680x1050` at 17:10:09 recorded it **from the gvfs store
+alone** (the keyfile's mtime stayed 17:05:34). Replug at 17:22:40 restored the
+two-screen profile and left the laptop profile untouched at 17:10:09. Unplug at
+17:44:24 restored it again, and all 15 file positions came back at exactly the
+coordinates 17:10:09 saved: 561,45 · 815,45 · 942,45 · 1196,45 · 1450,45 ·
+1450,137 · 1450,229 · 1577,45 · 1577,137 · 1577,229 · 1577,321 · 1577,413 ·
+1577,505 · 1577,597 · 561,229. A17 is answered by this run, not by the 10:11 one.
+
+**What that run also showed and did not explain.** The two-screen profile still
+records all 23 icons as `monitor 0` on the older 46/14 lattice, so replugging
+restored that rather than the split on screen; Nemo renders ten of those icons on
+the laptop panel regardless, so `metadata::monitor` is not obeyed the way the
+restore writes it. Every switch is also followed by a second save about 57 s
+later with identical content (17:05:37 → 17:06:34, 17:22:44 → 17:23:40, 17:44:28
+→ 17:45:26): something rewrites the store after the desktop settles, harmlessly
+so far.
+
+**Two behaviours that run forced.** `c85b014`: each switch logs whether a
+connector is connected without a mode, or that every connected output has one. On
+this machine every switch said the latter while the kernel logged
+`nvidia-modeset: WARNING: GPU:0: Unable to read EDID for display device Acer
+R271 (HDMI-0)`, so the flapping was a real link drop, not a parser bug.
+`a8d2440`: a wall-clock gap over 30 s opens a 15 s quiet window, because a
+resume hands xrandr back before the GPU is ready.
+
 **Two deviations from D12/D13, both by evidence.**
 
 *No `udevadm`.* Two `xrandr` topology changes produced **zero** DRM uevents:

@@ -6,9 +6,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [0.1.0] - 2026-12-01
 
 Everything below was verified on the machine it was written for: Nemo 6.6.3,
-Cinnamon, X11, `HDMI-0 1920x1080` plus `eDP-1-1 1680x1050`, 24 desktop icons.
+Cinnamon, X11, `HDMI-0 1920x1080` plus `eDP-1-1 1680x1050`, 24 desktop icons
+(23 once a volume was unplugged mid-session).
 Including a physical cable-out/cable-in round trip: both stores came back with
-0 of 37 records different.
+0 of 37 records different. And a hand rearrangement that was never typed: the 15
+file icons were moved by mouse, saved at 17:10:09 from the gvfs store alone, and
+came back at those exact coordinates after a replug and a second unplug at
+17:44:24.
 
 ### Added
 
@@ -31,6 +35,20 @@ Including a physical cable-out/cable-in round trip: both stores came back with
   did not stop or return, `7` a write did not read back.
 - `docs/timestamp-gate.md`: the four-row probe that established how Nemo decides
   whether to honour a stored position.
+
+### Fixed
+
+- A hand rearrangement of the file icons was never saved. Their positions live in
+  the gvfs metadata store and only the keyfile was watched, so the drag was
+  invisible to the watcher; both stores are stat'ed now.
+- A change seen while `nemo-desktop` was restarting, or before Nemo re-stamped the
+  layout key, was marked as seen and never retried. The seen-state is assigned
+  only after the snapshot succeeds.
+- A resume hands back `xrandr` before the GPU has detected its outputs, so the
+  first tick after a wake could read a half-detected topology as an unplug. A
+  tick more than 30 s after the previous one now opens a 15 s quiet window.
+- The test fixture stubbed `nemo`, `xrandr`, `gio`, `gsettings` and `pgrep` but
+  not `notify-send`, so running the suite popped real desktop toasts.
 
 ### Notes
 
