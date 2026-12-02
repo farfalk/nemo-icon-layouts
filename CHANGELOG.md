@@ -35,8 +35,15 @@ came back at those exact coordinates after a replug and a second unplug at
   did not stop or return, `7` a write did not read back.
 - `docs/timestamp-gate.md`: the four-row probe that established how Nemo decides
   whether to honour a stored position.
+- `autostart/nemo-icon-layouts-watch.desktop`: starts the watcher when you log in.
+  `systemctl --user enable` cannot do it, because Cinnamon never activates
+  `graphical-session.target`.
 
 ### Fixed
+
+- A profile saved under `eDP-1-1` is still found after the driver renumbers the
+  panel to `eDP-1-2`, which it did across a resume with the cable untouched. The
+  output index is ignored when looking a profile up, and only for `eDP-*`.
 
 - A hand rearrangement of the file icons was never saved. Their positions live in
   the gvfs metadata store and only the keyfile was watched, so the drag was

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nemo desktop icon positions
+Comment=Restore icon positions when the display topology changes
+Exec=systemctl --user start nemo-icon-layouts-watch
+Icon=video-display
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

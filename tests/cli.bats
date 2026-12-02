@@ -126,7 +126,20 @@ echo "nemo 6.6.3"
 EOF
     cat >"$PH/xrandr" <<'EOF'
 #!/bin/sh
-# two outputs by default; "one" in $XRANDR_MODE is the unplugged topology
+# two outputs by default; "one" in $XRANDR_MODE is the unplugged topology, and
+# "renamed" is the same two outputs with the internal panel renumbered by the
+# driver, which is what a resume did on 2026-12-02
+if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = renamed ]; then
+    cat <<'OUT'
+Screen 0: minimum 8 x 8, current 3600 x 1080, maximum 32767 x 32767
+HDMI-0 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 598mm x 336mm
+   1920x1080     60.00*+
+eDP-1-2 connected 1680x1050+1920+0 (normal left inverted right x axis y axis) 340mm x 220mm
+   1680x1050     60.00*+
+DP-1 disconnected (normal left inverted right x axis y axis)
+OUT
+    exit 0
+fi
 if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = one ]; then
     cat <<'OUT'
 Screen 0: minimum 8 x 8, current 1680 x 1050, maximum 32767 x 32767
@@ -572,8 +585,36 @@ EOF
     [ -f "$unit" ]
     grep -qx 'ExecStart=%h/.local/bin/nemo-icon-layouts --watch' "$unit"
     ! grep -q '^ExecStop=' "$unit"
-    grep -qx 'WantedBy=graphical-session.target' "$unit"
     grep -q 'lock' "$unit"
+    # Cinnamon never activates graphical-session.target: a unit wanted by it is
+    # enabled and never started, which is how the watcher died at a logout
+    ! grep -qE '^(WantedBy|PartOf|After)=.*graphical-session[.]target' "$unit"
+}
+
+@test "an autostart entry starts the watcher from inside the session" {
+    local d="${BATS_TEST_DIRNAME}/../autostart/nemo-icon-layouts-watch.desktop"
+    [ -f "$d" ]
+    grep -qx 'Exec=systemctl --user start nemo-icon-layouts-watch' "$d"
+    grep -qx 'X-GNOME-Autostart-enabled=true' "$d"
+}
+
+@test "make install lands the script, the unit and the autostart entry" {
+    local stage="$FIX/stage"
+    run make -s -C "${BATS_TEST_DIRNAME}/.." install DESTDIR="$stage"
+    [ "$status" -eq 0 ]
+    [ -x "$stage$HOME/.local/bin/nemo-icon-layouts" ]
+    [ -f "$stage$HOME/.config/systemd/user/nemo-icon-layouts-watch.service" ]
+    [ -f "$stage$HOME/.config/autostart/nemo-icon-layouts-watch.desktop" ]
+}
+
+@test "a renumbered eDP output still finds the profile saved under the old name" {
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1-1=1680x1050" \
+        m 0 HDMI-0 127 92 0 m 1 eDP-1-1 130 100 0 k home 300 400 0 1
+    printf 'renamed\n' >"$XRANDR_MODE"
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
 }
 
 @test "--watch notices a topology change and restores that profile without being told" {

@@ -1,7 +1,13 @@
 [Unit]
 Description=Nemo desktop icon positions per display topology
-PartOf=graphical-session.target
-After=graphical-session.target
+# No graphical-session.target anywhere in this file: Cinnamon never activates it,
+# so `WantedBy=graphical-session.target` made `enable` inert and the watcher
+# silently died at every logout (2026-12-01 21:00). The autostart entry starts
+# this unit from inside the session instead, which is also the first moment
+# DISPLAY exists, so nothing has to retry until the desktop is up.
+#
+# No [Install] section on purpose: `systemctl --user enable` cannot say anything
+# true about when this should run. Start it with the autostart entry, or by hand.
 
 [Service]
 Type=simple
@@ -10,6 +16,3 @@ ExecStart=%h/.local/bin/nemo-icon-layouts --watch
 # and fail with exit 4. The watcher traps TERM and saves on the way out.
 Restart=on-failure
 RestartSec=5s
-
-[Install]
-WantedBy=graphical-session.target

@@ -149,6 +149,22 @@ half-detected topology is indistinguishable from a pulled cable. Each switch log
 whether a connector is still connected without a mode, or that every connected
 output has one — that line is what separates a slept display from an unplug.
 
+**The unit is started by an autostart entry, never by `enable`.**
+`graphical-session.target` is never activated by Cinnamon, so a unit wanted by it
+is enabled and never started: that is how the watcher disappeared at the logout
+of 2026-12-01 21:00 and was still absent after the resume of 2026-12-02 08:12.
+`autostart/nemo-icon-layouts-watch.desktop` starts the unit from inside the
+session, which is also the first moment `DISPLAY` exists. Do not put
+`WantedBy=`/`PartOf=`/`After=graphical-session.target` back in the unit.
+
+**The eDP output index is not identity.** The nvidia provider renumbers its one
+internal output across a resume: `eDP-1-1` became `eDP-1-2` at 08:12 on
+2026-12-02 with the cable untouched. `existing_profile_dir` therefore ignores a
+trailing `-N` on `eDP-*` when it looks a profile up, and only there — `DP-1-5`
+and `DP-1-6` are genuinely different connectors, so nothing else is collapsed.
+Saves still go through `profile_dir`, so a renamed output gains its own directory
+on the next save and the old one stays as history.
+
 **Late-appearing specials cannot be placed, ever.** `is_transient` is true for
 every `NemoDesktopLink` with `keep_aligned` on, after the load. A share that
 mounts later, or `network://`, gets Nemo's own cell and the section is rewritten

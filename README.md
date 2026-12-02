@@ -85,15 +85,26 @@ Wayland is out of scope: there is no per-output desktop to restore.
 ## Install
 
 ```sh
-make install                 # ~/.local/bin/nemo-icon-layouts + the systemd user unit
+make install                 # the script, the systemd user unit, the autostart entry
 make check                   # shellcheck + bats, before you trust it
 ```
 
-Nothing is enabled by `make install`. To run the watcher at login:
+The autostart entry starts the watcher when you log in, and systemd keeps it
+supervised. `make install` alone does not start it in the session you are already
+in:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now nemo-icon-layouts-watch
+systemctl --user start nemo-icon-layouts-watch
+```
+
+`systemctl --user enable` is deliberately not the mechanism. Cinnamon never
+activates `graphical-session.target`, so a unit wanted by it is enabled and never
+started — which is exactly how the watcher disappeared at the logout of
+2026-12-01 21:00. If an older install left that symlink behind, drop it once:
+
+```sh
+systemctl --user disable nemo-icon-layouts-watch
 ```
 
 ## Usage
@@ -147,7 +158,7 @@ the tests drive a fake home.
 ## Uninstall
 
 ```sh
-systemctl --user disable --now nemo-icon-layouts-watch   # if you enabled it
+systemctl --user disable --now nemo-icon-layouts-watch  # stops it, drops any old symlink
 make uninstall
 rm -rf ~/.local/state/nemo-icon-layouts                  # profiles are yours to keep
 ```

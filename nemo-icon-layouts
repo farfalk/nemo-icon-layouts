@@ -513,6 +513,33 @@ profile_dir() {
     printf '%s/profiles/%s' "$(state_dir)" "$key"
 }
 
+# The internal panel is one physical output, but the nvidia provider renumbers it
+# across a resume: eDP-1-1 became eDP-1-2 at 2026-12-02 08:12 with the cable
+# untouched. Only eDP is collapsed, because DP-1-5 and DP-1-6 are genuinely
+# different connectors.
+normalise_key() {
+    printf '%s' "$1" | sed -E 's/(eDP-[0-9]+)-[0-9]+=/\1=/g'
+}
+
+# The profile for this key, or one whose name differs only by that index: a
+# renumbered output must not make yesterday's arrangement unreachable. Writes
+# still go to profile_dir, so a renamed output gains its own directory on the
+# next save and the old one stays as history.
+existing_profile_dir() {  # key
+    local want d name
+    want=$(profile_dir "$1")
+    if [ -f "$want/icons" ]; then printf '%s' "$want"; return 0; fi
+    for d in "$(state_dir)"/profiles/*; do
+        [ -f "$d/icons" ] || continue
+        name=${d##*/}
+        if [ "$(normalise_key "$name")" = "$(normalise_key "$1")" ]; then
+            printf '%s' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # One writer at a time, held across the whole stop-write-start sequence.
 take_lock() {
     local sd
@@ -833,8 +860,7 @@ run_apply() {  # restore | undo
 
     if [ "$verb" = restore ]; then
         key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
-        dir=$(profile_dir "$key")
-        if [ ! -f "$dir/icons" ]; then
+        if ! dir=$(existing_profile_dir "$key"); then
             err "no profile for $key"
             list_available "$key"
             return "$EX_TOPO"
@@ -971,8 +997,7 @@ watch_switch() {
         say "watch: every connected output has a mode"
     fi
 
-    dir=$(profile_dir "$key")
-    if [ -f "$dir/icons" ]; then
+    if dir=$(existing_profile_dir "$key"); then
         snapshot_to "$(state_dir)/pre-restore" || err 'watch: could not snapshot before the restore'
         if apply_dir "$dir" restore; then
             say "watch: $WATCH_KEY -> $key, restored"
