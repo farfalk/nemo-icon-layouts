@@ -832,6 +832,27 @@ EOF
     [ "$stored" = "46,198" ]
 }
 
+@test "a truncated record is refused with a name, not a crash on an unset field" {
+    make_profile "$P" m 0 HDMI-0 127 92 0 k home 300
+    run "$NL" --restore
+    [ "$status" -ne 0 ]
+    # set -u would otherwise kill the shell here with no message at all
+    [[ "$output" == *"bad record"*"ends the stream"* ]]
+}
+
+@test "a zero grid pitch is refused instead of writing an empty position" {
+    # grid-adjust=0;0 would reach x % 0 in fit_pos and write "," as a position,
+    # which every read-back would then confirm
+    sed -i 's/^desktop-grid-adjust=98;92;$/desktop-grid-adjust=0;0;/' \
+        "$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata"
+    make_profile "$P" m 0 HDMI-0 127 92 0 m 1 eDP-1-1 127 92 0 k home 300 400 0 1
+
+    run "$NL" --restore
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"pitch is 0x0"* ]]
+    [ "$(get_kf home nemo-icon-position)" = "46,198" ]
+}
+
 @test "a restore that could not write marks the profile, and a good one clears it" {
     # root ignores the permission this test needs
     [ "$(id -u)" -ne 0 ] || skip "needs a non-root user for an unwritable keyfile"
@@ -843,7 +864,8 @@ EOF
     chmod 500 "$NEMO_ICON_LAYOUTS_CONFIG"    # the keyfile rewrite cannot write
     run "$NL" --restore
     chmod 700 "$NEMO_ICON_LAYOUTS_CONFIG"
-    [ "$status" -ne 0 ]
+    # 7, not 1: this machine is manageable, the write is what failed
+    [ "$status" -eq 7 ]
     [ -e "$P/.restore-failed" ]
 
     run "$NL" --restore

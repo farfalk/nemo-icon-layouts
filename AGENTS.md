@@ -44,7 +44,8 @@ with `if !`.
 **Exit codes are API.** 0 ok, 1 cannot be managed here, 2 bad invocation,
 3 no profile for this topology (no profile, or none for these connectors),
 4 lock held, 5 refusing to overwrite, 6 the desktop did not exit, 7 a write did
-not verify. Do not renumber.
+not happen, or did not read back. Do not renumber. 1 means "this machine cannot
+be managed", so it is never the code for a failed write.
 
 **The gate to honour a stored position is the absence of
 `nemo-icon-view-layout-timestamp`,** per `docs/timestamp-gate.md`. Deleting that
@@ -135,9 +136,12 @@ unplugged output keeps no stamp, which is why the check is over live monitors
 only.
 
 **A restore that did not finish marks its profile.** `mark_failed` writes
-`.restore-failed` into the directory, `watch_store` and `watch_stop` refuse to
-save over it, and a restore that succeeds — or an explicit `--save --force` —
-clears it. Without that, the next tick writes the half-applied screen over the
+`.restore-failed` into the directory *before* the first write, not after the
+last: a signal or an OOM kill in between returns no code at all, so a mark made
+on the way out would never be made. `may_save` is the one guard every save path
+asks — the ticks, the exit snapshot — and a restore that succeeds, or an explicit
+`--save --force`, clears it. `--snapshot` does not: it is the unguarded write
+path, and it does not get to decide that a profile may be replaced. Without that, the next tick writes the half-applied screen over the
 very profile that failed to apply: live on 2026-12-03 the failure was one deleted
 `.desktop` file, and the 11:21 two-screen capture was gone 40 s later.
 
@@ -145,6 +149,23 @@ very profile that failed to apply: live on 2026-12-03 the failure was one delete
 before `gio set` and name it, exactly like a connector that is gone. `gio` fails
 with "No such file or directory" on a deleted file, and one dead entry must not
 cost the other icons their positions.
+
+**The exit snapshot obeys the same rules as a tick.** It refuses while a write is
+in flight (`RESTART=1`: the keyfile on disk is half of one) and until every live
+monitor carries a layout stamp, because that is exactly when a capture cannot
+tell live rows from history.
+
+**One writer, one guard, one reader.** `write_profile` is the only place a
+profile is written; `may_save` is the only place "not over a failed restore" is
+decided; `profile_key` is the only place a directory is turned back into a key.
+Each of these existed two or three times, and every copy that was missed became
+the same bug — the marker had to be added to two of three save paths by hand, and
+the exit snapshot nearly shipped without it. A fourth copy is the bug.
+
+**A record shorter than six fields is refused, not parsed.** With `set -u`,
+reading `tok[i+5]` past the end is a fatal "unbound variable": no message, no
+marker, exit 1. Check `i + 6` against the count first. The same applies to any
+index a corrupt or truncated profile can drive.
 
 **Both stores are watched, and nothing is marked seen before it is saved.** A
 special's drop writes the keyfile; a *file* icon's position lives in

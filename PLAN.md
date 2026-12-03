@@ -147,7 +147,7 @@ Tooling: `gio`, `xrandr`, `flock`, `gdbus`, `inotifywait`, `shellcheck 0.9.0`,
 | D13 | Departure snapshot only while `nemo-icon-view-layout-timestamp` still equals the value recorded at the last settle; otherwise skip and log. Plus `ExecStop=` for session end. | Nemo reacts to the same hotplug event we do. Without the check we can capture the new topology's scramble into the old topology's slot. |
 | D14 | Specials included. Volume identity is the label, with its consequences documented. | Deleting the layout key makes them honourable for free. Label-keyed identity is a known limitation, deferred to v0.2. |
 | D15 | Icons absent from the profile stay where Nemo puts them. Profile icons whose file is gone are skipped, by name, before the write is attempted. | Nemo already collision-resolves. A second placement algorithm is a second thing to test at 5,000 icons. The one exception is D17, where we must place every icon or one disappears off-screen. |
-| D18 | A restore that does not finish marks its profile `.restore-failed`; neither the watcher's ticks nor its exit snapshot will save over it, and a successful restore or `--save --force` clears the mark. | The save after a failed restore is not a record of anything the user asked for, and it destroys the profile that was one write away from being applied. Windows has no analogue: it only ever records, so it has nothing to protect and no restore to fail. |
+| D18 | A restore that does not finish marks its profile `.restore-failed`; the mark is written *before* the first write, `may_save` is the single guard every save path asks, and a successful restore or `--save --force` clears it (`--snapshot` does not). | The save after a failed restore is not a record of anything the user asked for, and it destroys the profile that was one write away from being applied. Windows has no analogue: it only ever records, so it has nothing to protect and no restore to fail. |
 | D17 | A resolution change on the same connector set restores the nearest profile (`resolve_profile`: exact, then the panel's old index, then the connector set), placing **every** icon in it; what no longer fits is folded into the first free cell of the grid that exists now. | Leaving an icon out is not neutral: its section keeps an out-of-range position, and the restore deletes the layout gate, so Nemo honours it and draws the icon off-screen. Folding onto an occupied cell loses one of the two. This is Windows' outcome — everything visible — without Windows' silent repack of the icons that did fit. |
 | D16 | Exit codes are API from P1: 0 ok, 1 not applicable, 3 no profile for this topology, 4 lock held, 5 overwrite refused, 6 desktop did not exit, 7 write verification failed. | `distro-drift` treats `--diff`'s status as API. Same discipline. |
 
@@ -395,6 +395,12 @@ Run before each phase exit.
 ## Ponytail tripwires
 
 - Script over **1,200 lines** → the design is wrong, delete a feature.
+  **Breached, and still not decided:** 1,360 lines on 2026-12-03 after a
+  refactor of the write path and nine failure modes the debt audit found. The
+  duplication that made the count grow is gone (one writer, one guard, one
+  reader), so the remainder is features: `--undo`, `--snapshot`,
+  `compensator_state`, `run_check`'s 140 lines. Cutting the three small ones
+  reaches ~1,305; only splitting the file or dropping `--check` reaches 1,200.
   Raised from 700 on 2026-12-01 by decision. P2 landed at 891 lines, 710 of them
   code, and every piece of it is load-bearing: two stores, two identities (section
   label and file path), the gate, the lock, the desktop lifecycle, and the

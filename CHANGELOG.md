@@ -41,6 +41,42 @@ came back at those exact coordinates after a replug and a second unplug at
 
 ### Fixed
 
+- A write that was killed — a signal, an OOM, a logout during a restore — exited
+  **0** with the desktop half-applied and nothing marking the profile. The mark is
+  now written before the first write instead of after the last, and reaching the
+  exit trap with the desktop still stopped is exit 7.
+- The snapshot taken on SIGTERM ignored the two rules every tick obeys, so an exit
+  during a restore captured a half-written keyfile, and an exit right after a
+  switch could re-import a year of unmounted volumes. It now refuses while a
+  write is in flight and until every live monitor carries a layout stamp.
+- A profile record shorter than six fields killed the shell through `set -u` with
+  no message and no marker ("unbound variable"), exit 1. It is refused by name.
+- `desktop-grid-adjust=0;0` reached `x % 0` and wrote `,` as a position, which the
+  read-back then confirmed. A zero pitch is refused before anything is written.
+- A failed write returned **1**, the code documented as "cannot be managed here".
+  A keyfile rewrite, a `gio set` or a save now returns 7; an unwritable state
+  directory no longer claims another instance holds the lock.
+- The watcher leaked one `/tmp` control file per topology switch, because
+  `--watch` never exits between them.
+- `--snapshot` cleared `.restore-failed`, contradicting the rule that only a
+  finished restore or an explicit `--save` may. It no longer does.
+- The read-back covered two of three keyfile attributes and one of three gvfs
+  ones: a silently lost `icon-scale` or `metadata::monitor` reported success.
+- `--list` printed `-1 icons` for a directory left behind by a failed save.
+- `capture` emitted keyfile records in awk hash order, so two captures of the same
+  desktop could differ, and a near-miss restore could fold icons into different
+  cells on two runs of the same profile. Records follow the file now.
+- `--check` now reports a profile marked `.restore-failed`, which no other read
+  verb showed.
+
+### Changed
+
+- One writer, one guard, one reader: `write_profile`, `may_save` and
+  `profile_key` replace three save paths, three copies of the marker guard and two
+  copies of the key lookup. The marker had been added to two of the three paths by
+  hand, and the exit snapshot nearly shipped without it.
+- The help said `--snapshot` was what the watcher uses (it calls `snapshot_to`
+  directly), and that every verb stops the desktop (only the restoring ones do).
 - A profile entry for a file that was deleted after the capture aborted the whole
   restore: `gio set` cannot write metadata for a missing file, and the restore
   stopped there and reported itself as failed. It is now skipped by name, like a

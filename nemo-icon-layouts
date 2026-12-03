@@ -3,8 +3,8 @@
 # nemo-icon-layouts — remember Nemo desktop icon positions per display topology
 #
 # --check, --list, --version, --help and --dry-run inspect and write nothing.
-# Every other verb goes through one path: stop nemo-desktop, write both stores,
-# read the writes back, start nemo-desktop. --watch holds the lock across its
+# Every verb that writes back to the display goes through one path: stop
+# nemo-desktop, write both stores, read the writes back, start nemo-desktop. --watch holds the lock across its
 # whole lifetime and does that on every topology change.
 #
 #   nemo-icon-layouts --check              probe this machine, write nothing
@@ -60,7 +60,7 @@ PROFILE_NEAR=0
 
 say() { printf '%s\n' "$*"; }
 row() { printf '  %-14s %s\n' "$1" "$2"; }
-bad() { printf '  %-14s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
+bad() { row "$1" "$2"; FAILS=$((FAILS + 1)); }
 err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 
 # Every exit path goes through here. Nothing may leave the desktop stopped, and
@@ -70,6 +70,9 @@ on_exit() {
     [ -z "$CTL" ] || rm -f "$CTL"
     if [ "$RESTART" -eq 1 ]; then
         RESTART=0
+        # Reaching here with the desktop stopped means the write sequence never
+        # finished, and a signal kills the shell with $? still 0.
+        [ "$rc" -eq 0 ] && rc=$EX_VERIFY
         if ! desktop_start; then
             err 'the desktop did not come back: gsettings set org.nemo.desktop show-desktop-icons true'
             [ "$rc" -eq 0 ] && rc=$EX_NOSTOP
@@ -93,7 +96,8 @@ Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
   --save      save the current arrangement under this display topology.
               Refuses to replace an existing profile; --force keeps the old one
               as icons.prev first.
-  --snapshot  save without the overwrite guard. The watcher uses this.
+  --snapshot  save without the overwrite guard; --save --force also keeps the
+              previous profile as icons.prev, --snapshot does not.
   --restore   put the saved arrangement back, in grid cells when the geometry
               changed. Snapshots the current arrangement first, so --undo works.
   --undo      put back the arrangement from before the last --restore.
@@ -117,7 +121,7 @@ Exit codes
   4  another instance holds the lock
   5  refusing to overwrite a profile
   6  the desktop did not stop, or did not come back
-  7  a write did not read back
+  7  a write did not happen, or did not read back
 
 Environment
   NEMO_ICON_LAYOUTS_STATE     state directory   (default ~/.local/state/nemo-icon-layouts)
@@ -280,6 +284,12 @@ run_check() {
     if topo=$(topology_key); then row topology "$topo"
     else bad topology 'xrandr reported no connected output'; fi
 
+    for d in "$sd"/profiles/*/; do
+        [ -f "$d/$FAILED_MARK" ] || continue
+        # a row, not a failure: this does not stop the machine being managed
+        row 'restore' "$(profile_key "$d") did not finish; nothing saves over it"
+    done
+
     if command -v gio >/dev/null 2>&1; then row gio "$(command -v gio)"
     else bad gio 'not found'; fi
 
@@ -336,13 +346,13 @@ run_list() {
     n=0
     if [ -d "$sd/profiles" ]; then
         for dir in "$sd"/profiles/*/; do
-            [ -d "$dir" ] || continue
+            # no icons file, no profile: it would otherwise list as -1 icons
+            [ -f "$dir/icons" ] || continue
             n=$((n + 1))
-            key=$(cat "$dir/topology" 2>/dev/null || true)
-            if [ -z "${key:-}" ]; then key=$(basename "$dir"); fi
+            key=$(profile_key "$dir")
             # Six NUL tokens per record, one m record per connector, icons are
             # the rest. Counting NULs is the only way in: a name may hold a newline.
-            tok=$(tr -cd '\000' <"$dir/icons" 2>/dev/null | wc -c)
+            tok=$(tr -cd '\000' <"$dir/icons" | wc -c)
             nconn=$(printf '%s\n' "$key" | tr '+' '\n' | wc -l)
             printf '  %-46s %s icons\n' "$key" "$((tok / 6 - nconn))"
         done
@@ -549,11 +559,14 @@ capture_keyfile() {  # keyfile, "0=<layout_ts> 1=<layout_ts> ..."
             for (i = 1; i <= n; i++) { split(a[i], b, "="); LY[b[1]] = b[2] }
         }
         $2 == "monitor" { mon[$1] = $3 }
-        $2 == "nemo-icon-position" { pos[$1] = $3 }
+        $2 == "nemo-icon-position" { pos[$1] = $3; ord[++np] = $1 }
         $2 == "nemo-icon-position-timestamp" { ts[$1] = $3 }
         $2 == "icon-scale" { sc[$1] = $3 }
         END {
-            for (s in pos) {
+            # file order, never hash order: two captures of one desktop must be
+            # identical, and fit_pos hands out cells in this order
+            for (i = 1; i <= np; i++) {
+                s = ord[i]
                 if (s ~ /^desktop-monitor-/) continue
                 m = (s in mon) ? mon[s] : ""
                 l = (m in LY) ? LY[m] : "0"
@@ -614,6 +627,15 @@ existing_profile_dir() {  # key
 # The connector set of a key, with the internal panel's driver index collapsed,
 # so a profile written for 1680x1050 still describes the same screens as one
 # written for 1440x900 on the same connector.
+# The key a profile directory was written for. profile_dir names the directory
+# after the key, so the name is the identity and the topology file inside is a
+# copy a hand-written profile may not even hold a key in.
+profile_key() {  # dir
+    local d=${1%/} key=''
+    if [ -r "$d/topology" ]; then key=$(<"$d/topology"); fi
+    printf '%s' "${key:-${d##*/}}"
+}
+
 conns_norm() {  # key
     conns_only "$1" | tr '+' '\n' | while read -r c; do normalise_conn "$c"; done |
         sort | paste -sd+ -
@@ -654,20 +676,26 @@ resolve_profile() {  # key -> PROFILE_DIR, PROFILE_NEAR
 take_lock() {
     local sd
     sd=$(state_dir)
-    mkdir -p "$sd" || { err "cannot create $sd"; return 1; }
-    exec 9>>"$sd/lock" || return 1
-    flock -n 9 || { err "another instance holds $sd/lock"; return 1; }
+    mkdir -p "$sd" || { err "cannot create $sd"; return "$EX_NA"; }
+    exec 9>>"$sd/lock" || { err "cannot open $sd/lock"; return "$EX_NA"; }
+    flock -n 9 || { err "another instance holds $sd/lock"; return "$EX_LOCK"; }
 }
 
-# D10's undo source, plus a byte copy of the keyfile as a last resort.
-snapshot_to() {
-    local dir=$1 kf
-    kf=$(keyfile_path)
+# The one place a profile is written. --save and the watcher both come here, and
+# so does the pre-restore snapshot; a second copy of these four steps is how the
+# two of them drifted apart.
+write_profile() {  # dir, key
+    local dir=$1
     mkdir -p "$dir" || return 1
     capture >"$dir/icons.tmp" || { rm -f "$dir/icons.tmp"; return 1; }
     mv -f "$dir/icons.tmp" "$dir/icons" || return 1
-    printf '%s\n' "$(topology_key)" >"$dir/topology" || return 1
-    cp -f "$kf" "$dir/desktop-metadata"
+    printf '%s\n' "$2" >"$dir/topology" || return 1
+}
+
+# D10's undo source, plus a byte copy of the keyfile as a last resort.
+snapshot_to() {  # dir
+    write_profile "$1" "$(topology_key)" || return 1
+    cp -f "$(keyfile_path)" "$1/desktop-metadata"
 }
 
 # A restore that ends any way other than success leaves the screen in a state
@@ -683,6 +711,14 @@ clear_failed() {  # dir
 }
 failed_restore() {  # dir
     [ -e "$1/$FAILED_MARK" ]
+}
+
+# Every save path asks this, because forgetting it in one of three is how the
+# snapshot on exit nearly shipped without the guard.
+may_save() {  # key
+    failed_restore "$(profile_dir "$1")" || return 0
+    watch_warn "failed:$1" "not saving over $1: its last restore did not finish. Run --restore, or --save --force to replace it"
+    return 1
 }
 
 # Rewrites only the sections named in the control file, and drops
@@ -798,7 +834,7 @@ conns_only() { printf '%s' "$1" | tr '+' '\n' | sed 's/=.*//' | sort | paste -sd
 # D5: never guess, and never write a default layout that is indistinguishable
 # from data loss. Name what does exist, including the near miss.
 list_available() {
-    local d key n=0
+    local d n=0
     if [ ! -d "$(state_dir)/profiles" ]; then
         say '  no profiles saved yet'
         return 0
@@ -807,9 +843,7 @@ list_available() {
     for d in "$(state_dir)"/profiles/*/; do
         [ -d "$d" ] || continue
         n=$((n + 1))
-        key=$(cat "$d/topology" 2>/dev/null || true)
-        if [ -z "${key:-}" ]; then key=$(basename "$d"); fi
-        say "  $key"
+        say "  $(profile_key "$d")"
     done
     if [ "$n" -eq 0 ]; then say '  no profiles saved yet'; fi
 }
@@ -824,11 +858,23 @@ verify_writes() {
         if [ "$cur" != "$pos" ]; then err "read back [$sec] nemo-icon-position=$cur, wrote $pos"; bad=$((bad + 1)); fi
         cur=$(group_value "$kf" "$sec" monitor)
         if [ "$cur" != "$mon" ]; then err "read back [$sec] monitor=$cur, wrote $mon"; bad=$((bad + 1)); fi
+        cur=$(group_value "$kf" "$sec" icon-scale)
+        if [ "$cur" != "$sc" ]; then err "read back [$sec] icon-scale=$cur, wrote $sc"; bad=$((bad + 1)); fi
     done < <(awk -F'\t' 'NR > 1' "$CTL")
     while [ "$i" -lt "${#GV[@]}" ]; do
+        # a file that was gone at write time has nothing to read back
+        if [ -z "${GV[i]}" ]; then
+            i=$((i + 4))
+            continue
+        fi
         cur=$(gio_get "${GV[i]}" metadata::nemo-icon-position)
         if [ "$cur" != "${GV[i + 3]}" ]; then
             err "read back ${GV[i]}: nemo-icon-position=$cur, wrote ${GV[i + 3]}"
+            bad=$((bad + 1))
+        fi
+        cur=$(gio_get "${GV[i]}" metadata::monitor)
+        if [ "$cur" != "${GV[i + 1]}" ]; then
+            err "read back ${GV[i]}: monitor=$cur, wrote ${GV[i + 1]}"
             bad=$((bad + 1))
         fi
         i=$((i + 4))
@@ -851,6 +897,12 @@ apply_dir() {  # dir, label
 
     while [ "$i" -lt "${#tok[@]}" ]; do
         kind=${tok[i]}
+        # set -u makes a short record a fatal "unbound variable": no message, no
+        # marker, exit 1. Refuse it here instead, before reading its fields.
+        if [ $((i + 6)) -gt "${#tok[@]}" ]; then
+            err "bad record in $1/icons: ${kind} ends the stream"
+            return 1
+        fi
         case $kind in
             m)
                 M_CONN[${tok[i + 1]}]=${tok[i + 2]}
@@ -880,6 +932,12 @@ apply_dir() {  # dir, label
         nb=$(pitch_now "$kf" "$ci")
         px=${nb%x*}
         py=${nb#*x}
+        # grid-adjust=0;0 survives pitch_of and reaches x % 0: refuse rather than
+        # write an empty position that verify_writes would read back happily
+        if [ "$px" -le 0 ] || [ "$py" -le 0 ]; then
+            err "pitch is ${nb} for desktop-monitor-$ci: fix desktop-grid-adjust"
+            return "$EX_NA"
+        fi
         nx=$(map_pos "$sx" "${M_PX[$mon]:-0}" "$px" "$((w - px))")
         ny=$(map_pos "$sy" "${M_PY[$mon]:-0}" "$py" "$((h - py))")
         if [ "$PROFILE_NEAR" -eq 1 ]; then
@@ -898,7 +956,7 @@ apply_dir() {  # dir, label
         fi
     done
 
-    say "profile:  $2 — $(cat "$1/topology" 2>/dev/null), $kk keyfile + $nf file icons, $skipped skipped"
+    say "profile:  $2 — $(profile_key "$1"), $kk keyfile + $nf file icons, $skipped skipped"
     if [ "$PROFILE_NEAR" -eq 1 ]; then
         say "  restored from another resolution: $moved of $((kk + nf)) icons folded to fit this screen"
     fi
@@ -920,7 +978,10 @@ apply_dir() {  # dir, label
         return "$EX_OK"
     fi
 
-    CTL=$(mktemp "${TMPDIR:-/tmp}/nemo-icon-layouts.XXXXXX") || { err 'mktemp failed'; return 1; }
+    # --watch calls this on every switch and never exits between them, so the
+    # previous control file has to go now, not only in the EXIT trap.
+    rm -f "$CTL"
+    CTL=$(mktemp "${TMPDIR:-/tmp}/nemo-icon-layouts.XXXXXX") || { err 'mktemp failed'; return "$EX_VERIFY"; }
     printf '@\n' >"$CTL"
     [ "${#ctl[@]}" -eq 0 ] || printf '%s\n' "${ctl[@]}" >>"$CTL"
 
@@ -930,12 +991,12 @@ apply_dir() {  # dir, label
     if ! keyfile_apply "$CTL" "$kf" >"$kf.nemo-icon-layouts.tmp"; then
         rm -f "$kf.nemo-icon-layouts.tmp"
         err "the keyfile rewrite failed; $kf is untouched"
-        return 1
+        return "$EX_VERIFY"
     fi
     if ! mv -f "$kf.nemo-icon-layouts.tmp" "$kf"; then
         rm -f "$kf.nemo-icon-layouts.tmp"
         err "cannot replace $kf"
-        return 1
+        return "$EX_VERIFY"
     fi
 
     i=0
@@ -946,6 +1007,7 @@ apply_dir() {  # dir, label
         # aborted a two-screen restore half way and was reported as a failure.
         if [ ! -e "${GV[i]}" ]; then
             say "  skip ${GV[i]}: the file is gone"
+            GV[i]=''
             skipped=$((skipped + 1))
             i=$((i + 4))
             continue
@@ -954,7 +1016,7 @@ apply_dir() {  # dir, label
             ! gio set -t string "${GV[i]}" metadata::monitor "${GV[i + 1]}" ||
             ! gio set -t string "${GV[i]}" metadata::icon-scale "${GV[i + 2]}"; then
             err "gio set failed for ${GV[i]}"
-            return 1
+            return "$EX_VERIFY"
         fi
         i=$((i + 4))
     done
@@ -963,7 +1025,7 @@ apply_dir() {  # dir, label
 
     desktop_start || { err 'nemo-desktop did not come back'; return "$EX_NOSTOP"; }
     RESTART=0
-    say "restored $2: $kk keyfile + $nf file icons${skipped:+, $skipped skipped}"
+    say "restored $2: $kk keyfile + $nf file icons$([ "$skipped" -gt 0 ] && printf ', %d skipped' "$skipped")"
 }
 
 run_save() {  # save | snapshot
@@ -971,14 +1033,12 @@ run_save() {  # save | snapshot
     manageable || return "$EX_NA"
     key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
     dir=$(profile_dir "$key")
-    take_lock || return "$EX_LOCK"
+    take_lock || return
 
     if [ "$mode" = save ] && [ -f "$dir/icons" ] && [ "$FORCE" -eq 0 ]; then
         err "a profile for $key already exists: --force replaces it"
         return "$EX_EXISTS"
     fi
-    mkdir -p "$dir" || { err "cannot create $dir"; return 1; }
-
     if [ "$mode" = save ] && [ "$FORCE" -eq 1 ] && [ -f "$dir/icons" ]; then
         if ! cp -f "$dir/icons" "$dir/icons.prev" || ! cp -f "$dir/topology" "$dir/topology.prev"; then
             err "cannot keep the previous profile in $dir"
@@ -986,14 +1046,13 @@ run_save() {  # save | snapshot
         fi
     fi
 
-    if ! capture >"$dir/icons.tmp"; then
-        rm -f "$dir/icons.tmp"
-        err 'could not read the current layout'
-        return 1
+    if ! write_profile "$dir" "$key"; then
+        err "could not write the profile in $dir"
+        return "$EX_VERIFY"
     fi
-    mv -f "$dir/icons.tmp" "$dir/icons" || return 1
-    printf '%s\n' "$key" >"$dir/topology" || return 1
-    clear_failed "$dir"
+    # --snapshot is the unguarded path, so it does not decide that a profile may
+    # be written over again: only an explicit --save says the screen is the truth.
+    if [ "$mode" = save ]; then clear_failed "$dir"; fi
 
     tok=$(tr -cd '\000' <"$dir/icons" | wc -c)
     say "saved $((tok / 6 - OUT_N)) icons for $key"
@@ -1009,7 +1068,7 @@ run_apply() {  # restore | undo
         key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
         if ! resolve_profile "$key"; then
             err "no profile for $key"
-            list_available "$key"
+            list_available
             return "$EX_TOPO"
         fi
         dir=$PROFILE_DIR
@@ -1027,20 +1086,20 @@ run_apply() {  # restore | undo
 
     # A dry run reads only: no lock file, no state directory, no snapshot.
     if [ "$DRY" -eq 0 ]; then
-        take_lock || return "$EX_LOCK"
+        take_lock || return
     fi
 
     if [ "$verb" = restore ] && [ "$DRY" -eq 0 ]; then
         snapshot_to "$sd/pre-restore" || { err 'could not snapshot the current layout'; return 1; }
     fi
 
+    # Marked before the first write, not after the last: a signal or an OOM kill
+    # in between returns no code at all, and the screen would stay half-applied
+    # with nothing recording that it is.
+    if [ "$verb" = restore ] && [ "$DRY" -eq 0 ]; then mark_failed "$dir"; fi
     apply_dir "$dir" "$verb"
     rc=$?
-    if [ "$rc" -eq 0 ]; then
-        clear_failed "$dir"
-    elif [ "$DRY" -eq 0 ]; then
-        mark_failed "$dir"
-    fi
+    if [ "$rc" -eq 0 ] && [ "$verb" = restore ]; then clear_failed "$dir"; fi
     return "$rc"
 }
 
@@ -1123,11 +1182,7 @@ watch_store() {
     # layout on 2026-12-01.
     desktop_running || return 0
     have_layout_stamp || return 0
-    dir=$(profile_dir "$WATCH_KEY")
-    if failed_restore "$dir"; then
-        watch_warn "failed:$WATCH_KEY" "not saving over $WATCH_KEY: its last restore did not finish. Run --restore, or --save --force to replace it"
-        return 0
-    fi
+    may_save "$WATCH_KEY" || return 0
     if g=$(auto_layout_group); then
         WATCH_STAT=$st
         watch_warn "auto:$WATCH_KEY" "auto-arrange is on for $g: nothing is being saved"
@@ -1167,7 +1222,11 @@ watch_switch() {
 
     if resolve_profile "$key"; then
         dir=$PROFILE_DIR
-        snapshot_to "$(state_dir)/pre-restore" || err 'watch: could not snapshot before the restore'
+        if ! snapshot_to "$(state_dir)/pre-restore"; then
+            err 'watch: could not snapshot before the restore; leaving this switch for the next tick'
+            return 1
+        fi
+        mark_failed "$dir"
         if apply_dir "$dir" restore; then
             clear_failed "$dir"
             if [ "$PROFILE_NEAR" -eq 1 ]; then
@@ -1176,7 +1235,6 @@ watch_switch() {
                 say "watch: $WATCH_KEY -> $key, restored"
             fi
         else
-            mark_failed "$dir"
             err "watch: restoring $key failed; not saving over it until it is restored again"
         fi
     else
@@ -1200,11 +1258,14 @@ watch_tick() {
 # Session end sends TERM. There is no ExecStop= in the unit on purpose: it would
 # run while this process still holds the lock, and fail.
 watch_stop() {
-    local cur dir
+    local cur
     say 'watch: stopping'
-    dir=$(profile_dir "$WATCH_KEY")
-    if cur=$(topology_key) && [ "$cur" = "$WATCH_KEY" ] && ! failed_restore "$dir"; then
-        snapshot_to "$dir" || err 'watch: could not save on the way out'
+    # RESTART=1 means a write is in flight: the keyfile on disk is half of one.
+    # have_layout_stamp is the same rule the ticks use, because until Nemo
+    # re-stamps, capture cannot tell live rows from a year of history.
+    if cur=$(topology_key) && [ "$cur" = "$WATCH_KEY" ] && [ "$RESTART" -eq 0 ] &&
+        have_layout_stamp && may_save "$WATCH_KEY"; then
+        snapshot_to "$(profile_dir "$WATCH_KEY")" || err 'watch: could not save on the way out'
     fi
     exit "$EX_OK"
 }
@@ -1212,7 +1273,7 @@ watch_stop() {
 run_watch() {
     local key last now
     manageable || return "$EX_NA"
-    take_lock || return "$EX_LOCK"
+    take_lock || return
     key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
 
     WATCH_KEY=$key
