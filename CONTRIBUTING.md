@@ -18,9 +18,10 @@
 
 ## Testing
 
-Tests never touch the real desktop. `tests/cli.bats` builds a fake `$HOME` and a
-`PATH` of stubs (`nemo`, `xrandr`, `gio`, `gsettings`, `pgrep`), so every probe
-is driven from a fixture:
+Tests never touch the real desktop. `tests/test_helper.bash` builds a fake `$HOME`
+and a `PATH` of stubs (`nemo`, `xrandr`, `gio`, `gsettings`, `pgrep`), so every
+probe is driven from a fixture. One file per subject: `cli`, `check`, `save`,
+`restore`, `geometry`, `watch`, `failure`.
 
 ```sh
 make test
@@ -29,7 +30,7 @@ bats tests/ --filter 'dry-run'
 
 A change to the keyfile surgery or the grid maths needs a test that would fail
 without it. Two are worth reading before you touch either: the clamp test in
-`tests/cli.bats` and the comment-preservation test next to it.
+`tests/geometry.bats` and the comment-preservation test in `tests/restore.bats`.
 
 Anything touching the two stores, the lock, or the desktop lifecycle should be
 proven on a real machine too, and the command output pasted into the commit
