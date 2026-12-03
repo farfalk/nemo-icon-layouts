@@ -43,6 +43,11 @@ readonly EX_EXISTS=5    # refusing to overwrite a profile
 readonly EX_NOSTOP=6    # the desktop did not stop, or did not come back
 readonly EX_VERIFY=7    # a write did not read back
 
+# Written into a profile whose restore stopped part way. The file is not a record
+# of this screen any more, and the next watcher tick would replace it with
+# whatever the failed restore left, so it is marked instead.
+readonly FAILED_MARK=.restore-failed
+
 PROG=${0##*/}
 FAILS=0
 DRY=0
@@ -665,6 +670,21 @@ snapshot_to() {
     cp -f "$kf" "$dir/desktop-metadata"
 }
 
+# A restore that ends any way other than success leaves the screen in a state
+# nobody asked for. Two things follow: the next watcher tick must not save that
+# state over the profile it failed to apply, and the profile must stay put until
+# the user acts. A successful restore clears the mark, and so does an explicit
+# --save, which says the screen is the truth after all.
+mark_failed() {  # dir
+    : >"$1/$FAILED_MARK" 2>/dev/null || err "cannot mark $1 as failed"
+}
+clear_failed() {  # dir
+    rm -f "$1/$FAILED_MARK"
+}
+failed_restore() {  # dir
+    [ -e "$1/$FAILED_MARK" ]
+}
+
 # Rewrites only the sections named in the control file, and drops
 # nemo-icon-view-layout-timestamp from every group on the way past. That
 # deletion is the gate: with no layout timestamp Nemo honours every stored
@@ -920,6 +940,16 @@ apply_dir() {  # dir, label
 
     i=0
     while [ "$i" -lt "${#GV[@]}" ]; do
+        # A file deleted since the capture cannot take metadata, and one of them
+        # must not cost the other fifteen their positions: skip it by name, like
+        # a connector that is gone. Live on 2026-12-03: one deleted .desktop file
+        # aborted a two-screen restore half way and was reported as a failure.
+        if [ ! -e "${GV[i]}" ]; then
+            say "  skip ${GV[i]}: the file is gone"
+            skipped=$((skipped + 1))
+            i=$((i + 4))
+            continue
+        fi
         if ! gio set -t string "${GV[i]}" metadata::nemo-icon-position "${GV[i + 3]}" ||
             ! gio set -t string "${GV[i]}" metadata::monitor "${GV[i + 1]}" ||
             ! gio set -t string "${GV[i]}" metadata::icon-scale "${GV[i + 2]}"; then
@@ -963,6 +993,7 @@ run_save() {  # save | snapshot
     fi
     mv -f "$dir/icons.tmp" "$dir/icons" || return 1
     printf '%s\n' "$key" >"$dir/topology" || return 1
+    clear_failed "$dir"
 
     tok=$(tr -cd '\000' <"$dir/icons" | wc -c)
     say "saved $((tok / 6 - OUT_N)) icons for $key"
@@ -970,7 +1001,7 @@ run_save() {  # save | snapshot
 }
 
 run_apply() {  # restore | undo
-    local verb=$1 sd key dir
+    local verb=$1 sd key dir rc
     sd=$(state_dir)
     manageable || return "$EX_NA"
 
@@ -1004,6 +1035,13 @@ run_apply() {  # restore | undo
     fi
 
     apply_dir "$dir" "$verb"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        clear_failed "$dir"
+    elif [ "$DRY" -eq 0 ]; then
+        mark_failed "$dir"
+    fi
+    return "$rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -1070,7 +1108,7 @@ have_layout_stamp() {
 # D13, structurally: a profile is only ever written for the topology we are still
 # on, so the scramble that follows a switch can never land in the slot we left.
 watch_store() {
-    local kf st gv
+    local kf st gv dir
     # Both stores, because a drag that moves a real file writes the gvfs metadata
     # store and may never touch the keyfile: watching only the keyfile means the
     # 15 file icons are captured once, at the switch, and never again.
@@ -1085,6 +1123,11 @@ watch_store() {
     # layout on 2026-12-01.
     desktop_running || return 0
     have_layout_stamp || return 0
+    dir=$(profile_dir "$WATCH_KEY")
+    if failed_restore "$dir"; then
+        watch_warn "failed:$WATCH_KEY" "not saving over $WATCH_KEY: its last restore did not finish. Run --restore, or --save --force to replace it"
+        return 0
+    fi
     if g=$(auto_layout_group); then
         WATCH_STAT=$st
         watch_warn "auto:$WATCH_KEY" "auto-arrange is on for $g: nothing is being saved"
@@ -1126,13 +1169,15 @@ watch_switch() {
         dir=$PROFILE_DIR
         snapshot_to "$(state_dir)/pre-restore" || err 'watch: could not snapshot before the restore'
         if apply_dir "$dir" restore; then
+            clear_failed "$dir"
             if [ "$PROFILE_NEAR" -eq 1 ]; then
                 say "watch: $WATCH_KEY -> $key, restored from $(basename "$dir") at another resolution"
             else
                 say "watch: $WATCH_KEY -> $key, restored"
             fi
         else
-            err "watch: restoring $key failed"
+            mark_failed "$dir"
+            err "watch: restoring $key failed; not saving over it until it is restored again"
         fi
     else
         watch_warn "first:$key" "First time on $key. Your arrangement will be remembered."
@@ -1155,10 +1200,11 @@ watch_tick() {
 # Session end sends TERM. There is no ExecStop= in the unit on purpose: it would
 # run while this process still holds the lock, and fail.
 watch_stop() {
-    local cur
+    local cur dir
     say 'watch: stopping'
-    if cur=$(topology_key) && [ "$cur" = "$WATCH_KEY" ]; then
-        snapshot_to "$(profile_dir "$WATCH_KEY")" || err 'watch: could not save on the way out'
+    dir=$(profile_dir "$WATCH_KEY")
+    if cur=$(topology_key) && [ "$cur" = "$WATCH_KEY" ] && ! failed_restore "$dir"; then
+        snapshot_to "$dir" || err 'watch: could not save on the way out'
     fi
     exit "$EX_OK"
 }

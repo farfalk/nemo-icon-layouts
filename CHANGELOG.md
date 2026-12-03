@@ -41,6 +41,15 @@ came back at those exact coordinates after a replug and a second unplug at
 
 ### Fixed
 
+- A profile entry for a file that was deleted after the capture aborted the whole
+  restore: `gio set` cannot write metadata for a missing file, and the restore
+  stopped there and reported itself as failed. It is now skipped by name, like a
+  connector that is gone, and the remaining icons are written.
+
+- A restore that failed part way let the next watcher tick save the half-applied
+  screen over the very profile it had failed to apply. The profile is now marked
+  `.restore-failed` and nothing overwrites it — not the 3 s ticks, not the
+  snapshot on exit — until a restore finishes or `--save --force` replaces it.
 - A panel that comes back at a different resolution was not restorable at all:
   the key carries the resolution, so the profile for the same screens at 1440x900
   matched nothing and every icon in it was skipped. A restore now falls back to

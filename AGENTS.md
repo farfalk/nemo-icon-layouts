@@ -134,6 +134,18 @@ only while every *present* monitor carries a layout stamp (until Nemo re-stamps,
 unplugged output keeps no stamp, which is why the check is over live monitors
 only.
 
+**A restore that did not finish marks its profile.** `mark_failed` writes
+`.restore-failed` into the directory, `watch_store` and `watch_stop` refuse to
+save over it, and a restore that succeeds — or an explicit `--save --force` —
+clears it. Without that, the next tick writes the half-applied screen over the
+very profile that failed to apply: live on 2026-12-03 the failure was one deleted
+`.desktop` file, and the 11:21 two-screen capture was gone 40 s later.
+
+**A profile entry for a file that is gone is skipped, not fatal.** Test the path
+before `gio set` and name it, exactly like a connector that is gone. `gio` fails
+with "No such file or directory" on a deleted file, and one dead entry must not
+cost the other icons their positions.
+
 **Both stores are watched, and nothing is marked seen before it is saved.** A
 special's drop writes the keyfile; a *file* icon's position lives in
 `gvfs-metadata/home`, and a file-only drag may never touch the keyfile. So

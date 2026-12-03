@@ -790,6 +790,73 @@ EOF
     stop_watch
 }
 
+@test "a profile entry for a file that is gone is skipped, not fatal" {
+    local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
+    local gone="$NEMO_ICON_LAYOUTS_DESKTOP/gone.txt"
+    : >"$note"
+    put_store "$note" metadata::nemo-icon-position 100,200
+    put_store "$note" metadata::monitor 0
+    : >"$gone"
+    put_store "$gone" metadata::nemo-icon-position 300,300
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+
+    # the file is deleted after it was captured: one dead entry must not cost
+    # note.txt its position, which is what happened live on 2026-12-03
+    rm -f "$gone"
+    put_store "$note" metadata::nemo-icon-position 10,10
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gone.txt: the file is gone"* ]]
+    [ "$(get_store "$note" metadata::nemo-icon-position)" = "100,200" ]
+}
+
+@test "the watcher does not save over a profile whose restore did not finish" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    : >"$P/.restore-failed"
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 4
+    set_kf home nemo-icon-position 300,400    # a change the watcher would save
+    sleep 5
+
+    grep -q 'not saving over HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - | awk -F'\t' '$2 == "home" { print $3 "," $4 }')
+    [ "$stored" = "46,198" ]
+
+    # and the exit snapshot honours it too, or every logout would undo the guard
+    stop_watch
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - | awk -F'\t' '$2 == "home" { print $3 "," $4 }')
+    [ "$stored" = "46,198" ]
+}
+
+@test "a restore that could not write marks the profile, and a good one clears it" {
+    # root ignores the permission this test needs
+    [ "$(id -u)" -ne 0 ] || skip "needs a non-root user for an unwritable keyfile"
+
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    [ ! -e "$P/.restore-failed" ]
+
+    chmod 500 "$NEMO_ICON_LAYOUTS_CONFIG"    # the keyfile rewrite cannot write
+    run "$NL" --restore
+    chmod 700 "$NEMO_ICON_LAYOUTS_CONFIG"
+    [ "$status" -ne 0 ]
+    [ -e "$P/.restore-failed" ]
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ ! -e "$P/.restore-failed" ]
+
+    # an explicit --save also says the screen is the truth again
+    : >"$P/.restore-failed"
+    run "$NL" --save --force
+    [ "$status" -eq 0 ]
+    [ ! -e "$P/.restore-failed" ]
+}
+
 @test "a save that fails is retried instead of being marked as seen" {
     # root ignores the permission this test needs
     [ "$(id -u)" -ne 0 ] || skip "needs a non-root user for the unwritable profile"
