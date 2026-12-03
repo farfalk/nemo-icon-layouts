@@ -47,9 +47,11 @@ with `if !`.
 not happen, or did not read back. Do not renumber. 1 means "this machine cannot
 be managed", so it is never the code for a failed write.
 
-**The gate to honour a stored position is the absence of
-`nemo-icon-view-layout-timestamp`,** established by the P0 probe below. Deleting
-that key is per-restore, because Nemo re-stamps it on every load.
+**The gate to honour a stored position is `nemo-icon-view-layout-timestamp`,**
+and the restore's lever is deleting it: with no layout timestamp Nemo skips the
+staleness comparison for the whole load, which covers the specials too. Row 2
+below shows a fresh per-item timestamp also works, but for ordinary files only.
+Deleting the key is per-restore, because Nemo re-stamps it on every load.
 
 The gate, `nemo-icon-container.c`:
 

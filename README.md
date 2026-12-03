@@ -23,14 +23,15 @@ overwrites the stored positions with the ones it computed for the remaining
 screen. Windows and macOS draw desktop icons on one display only, so neither has
 this problem. An X11 desktop gives every output its own.
 
-Five projects overlap and none does this job: `nemo-grid-compensator` (one
-adaptive layout, single monitor by design), `snapdesk` (manual slots, no
-timestamps), `scooch` (reads and repairs, no topology), cardsurf's applet (per
-workspace, `cinnamon-version` capped at 4.0) and
+Five projects overlap and none restores a layout per display set:
+`nemo-grid-compensator` (one adaptive layout, single monitor by design),
+`snapdesk` (saves and restores positions from a GUI), `scooch` (moves the
+wallpaper clear of the icons, not the icons), cardsurf's applet (per workspace)
+and
 [linux-desktop-symbole-ordnen](https://github.com/dev-core-busy/linux-desktop-symbole-ordnen)
-(GUI, no topology key, no CLI). Credit to the last for stopping the desktop
-before writing, and for writing both stores. It never bumps the layout timestamp;
-this tool deletes it, for the reason below.
+(GUI, named profiles saved by hand, no working per-topology key). Credit to the
+last for stopping the desktop before writing, and for writing both stores. It
+never bumps the layout timestamp; this tool deletes it, for the reason below.
 
 ## How it works
 
@@ -41,10 +42,11 @@ Positions live in two stores, and every writing verb writes both:
 - gvfs metadata for real files: `metadata::nemo-icon-position`,
   `metadata::monitor`, `metadata::icon-scale`.
 
-Nemo applies a stored position only when `nemo-icon-view-layout-timestamp` is
-absent from the keyfile. A restore stops the desktop, deletes that key, writes
-both stores, reads every write back and starts the desktop again. Nemo re-stamps
-the key as it loads, so the deletion happens on every restore, never once.
+A restore stops the desktop, deletes `nemo-icon-view-layout-timestamp` from
+every group, writes both stores, reads every write back and starts the desktop
+again. With no layout timestamp Nemo skips its staleness comparison for the whole
+load, so every stored position is honoured, specials included. Nemo re-stamps the
+key as it loads, so the deletion happens on every restore, never once.
 
 A topology is the sorted set of `connector=WxH` pairs, without offsets: those move
 when a panel changes size. A panel that comes back at another resolution uses the
@@ -58,8 +60,10 @@ using udev, because a change on an already-connected output emits no DRM uevent.
 ## Requirements
 
 X11, Nemo 6.x, Cinnamon. `gio`, `xrandr`, `gsettings`, `flock`, `pgrep`, bash 4.4
-or newer. `--check` verifies all of it and exits non-zero when this machine
-cannot be managed. Wayland has no per-output desktop, so it is out of scope.
+or newer. `--check` probes the session type, bash, those five commands, both
+stores and the view flags, and exits non-zero when this machine cannot be
+managed. It does not check the Cinnamon version or the Nemo version, only that
+Nemo answers. Wayland has no per-output desktop, so it is out of scope.
 
 ## Install
 
@@ -104,12 +108,13 @@ Exit codes are API: `0` ok, `1` cannot be managed here, `2` bad invocation,
 the lock, `5` refusing to overwrite a profile, `6` the desktop did not stop or
 did not come back, `7` a write did not happen or did not read back.
 
-State lives in `~/.local/state/nemo-icon-layouts/`: `profiles/<key>/icons` plus
-`topology`, `pre-restore/` for `--undo`, and `lock`. `NEMO_ICON_LAYOUTS_STATE`,
-`NEMO_ICON_LAYOUTS_CONFIG` and `NEMO_ICON_LAYOUTS_DESKTOP` override the paths,
-which is how the tests drive a fake home. A restore that stops part way leaves
-`.restore-failed` in the profile it was applying, and nothing saves over that
-profile until a restore finishes or `--save --force` replaces it.
+State lives in `~/.local/state/nemo-icon-layouts/`: `profiles/<key>/` holding
+`icons`, `desktop-metadata` and `topology`, then `pre-restore/` for `--undo`, and
+`lock`. `NEMO_ICON_LAYOUTS_STATE`, `NEMO_ICON_LAYOUTS_CONFIG` and
+`NEMO_ICON_LAYOUTS_DESKTOP` override the paths, which is how the tests drive a
+fake home. A restore that stops part way leaves `.restore-failed` in the profile
+it was applying, and nothing saves over that profile until a restore finishes or
+`--save --force` replaces it.
 
 ## Limitations
 
@@ -126,10 +131,12 @@ profile until a restore finishes or `--save --force` replaces it.
   sticks with the same label swap.
 - **One writer.** `nemo-grid-compensator` writes the same positions; do not run
   both. `--check` says whether it is running.
-- **One `gio` process per file per direction.** 24 icons take about a second;
-  5,000 would take minutes.
-- **3 s polling.** A topology switch costs up to 3 s of latency, and an icon can
-  come back in the window Nemo chose rather than the one the store named.
+- **One `gio info` per file read, three `gio set` per file written.** A couple of
+  dozen icons take about a second; 5,000 would take minutes.
+- **3 s polling.** A topology switch costs up to 3 s of latency.
+- **`metadata::monitor` is not always obeyed.** A profile that names one monitor
+  for every icon restored onto that monitor, and Nemo still drew some of them on
+  the other panel. The positions survive; the window is Nemo's call.
 
 ## Uninstall
 
