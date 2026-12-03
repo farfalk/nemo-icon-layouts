@@ -48,9 +48,38 @@ not happen, or did not read back. Do not renumber. 1 means "this machine cannot
 be managed", so it is never the code for a failed write.
 
 **The gate to honour a stored position is the absence of
-`nemo-icon-view-layout-timestamp`,** measured in `README.md` and tabulated
-there. Deleting that
-key is per-restore, because Nemo re-stamps it on every load.
+`nemo-icon-view-layout-timestamp`,** established by the P0 probe below. Deleting
+that key is per-restore, because Nemo re-stamps it on every load.
+
+The gate, `nemo-icon-container.c`:
+
+```c
+if (container->details->layout_timestamp == UNDEFINED_TIME) {
+    return FALSE;                                         /* :5747 */
+}
+is_transient = NEMO_IS_DESKTOP_ICON_FILE (data) && container->details->keep_aligned;
+g_signal_emit (container, signals[GET_STORED_LAYOUT_TIMESTAMP], 0, data, &timestamp, &success);
+return (!success || is_transient || timestamp < container->details->layout_timestamp);  /* :5757 */
+```
+
+The P0 probe, 2026-12-01, at pitch 127x92 with the origin at 46,14, so no
+coordinate sits on a cell and "honoured verbatim" cannot mean "snapped to the
+same cell":
+
+| Row | Condition | Wrote | Read back | Layout stamp |
+|---|---|---|---|---|
+| 1 | key deleted, cell-aligned | `427,198` | `427,198` | absent, then `1796112966` |
+| 1b | key deleted, off-grid | `500,250` | `500,250` | absent, then `1796113048` |
+| 2 | key present, fresh item timestamp, off-grid | `600,320` | `600,320` | `1796113048`, then `1796113052` |
+| 3 | key deleted, `[home]` at `700,410`, `[OS.volume]` at `820,320` | both | both | absent, then `1796113069` |
+
+**`metadata::monitor` is not always obeyed.** A profile naming monitor 0 for
+every icon restores onto monitor 0, and Nemo still drew ten of those icons on the
+laptop panel after a replug. The positions survive; the window is Nemo's call.
+
+**A second save follows every switch.** About a minute later the watcher records
+the same content again, because something rewrites the store once the desktop
+settles. It has not changed a profile.
 
 **`auto-layout` is the real precondition.** `nemo-icon-view-auto-layout` must be
 `false` on every `desktop-monitor-N` group. Its default is TRUE, and under it
