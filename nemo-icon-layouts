@@ -1090,11 +1090,15 @@ watch_store() {
         watch_warn "auto:$WATCH_KEY" "auto-arrange is on for $g: nothing is being saved"
         return 0
     fi
-    WATCH_STAT=$st
+    # Consumed only once the save has been committed. A failure here is the same
+    # loss one branch further down: mark it seen and the arrangement is never
+    # retried, so it survives only until the next topology change, which captures
+    # nothing of the topology it is leaving.
     if snapshot_to "$(profile_dir "$WATCH_KEY")"; then
+        WATCH_STAT=$st
         say "watch: saved $WATCH_KEY"
     else
-        err "watch: could not save $WATCH_KEY"
+        watch_warn "fail:$WATCH_KEY:$st" "could not save the arrangement: retrying on the next tick"
     fi
 }
 

@@ -790,6 +790,35 @@ EOF
     stop_watch
 }
 
+@test "a save that fails is retried instead of being marked as seen" {
+    # root ignores the permission this test needs
+    [ "$(id -u)" -ne 0 ] || skip "needs a non-root user for the unwritable profile"
+
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 4
+
+    chmod 500 "$P"                            # the next save cannot write
+    set_kf home nemo-icon-position 300,400    # a hand-made change
+    sleep 5
+    grep -q 'could not save the arrangement' "$FIX/watch.log"
+
+    # the cause goes away and nothing else changes: only a retry can save this,
+    # because the failed attempt must not have consumed the change
+    chmod 700 "$P"
+    sleep 6
+
+    # read the profile while the watcher runs: on TERM it snapshots
+    # unconditionally, which would hide a change that was marked as seen
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - | awk -F'\t' '$2 == "home" { print $3 "," $4 }')
+    [ "$stored" = "300,400" ]
+
+    stop_watch
+}
+
 @test "a wake does not trust the displays it sees before the GPU is back" {
     local t0
     t0=$(cat "$FAKE_NOW")

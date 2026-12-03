@@ -58,7 +58,8 @@ came back at those exact coordinates after a replug and a second unplug at
   invisible to the watcher; both stores are stat'ed now.
 - A change seen while `nemo-desktop` was restarting, or before Nemo re-stamped the
   layout key, was marked as seen and never retried. The seen-state is assigned
-  only after the snapshot succeeds.
+  only after the snapshot succeeds — including when the snapshot itself fails, so
+  an unwritable profile directory or a full disk no longer costs the arrangement.
 - A resume hands back `xrandr` before the GPU has detected its outputs, so the
   first tick after a wake could read a half-detected topology as an unplug. A
   tick more than 30 s after the previous one now opens a 15 s quiet window.

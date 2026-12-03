@@ -140,7 +140,10 @@ special's drop writes the keyfile; a *file* icon's position lives in
 `watch_store` stats both, and assigns the seen-state only after `snapshot_to`
 succeeds: a change seen while `nemo-desktop` is restarting must be retried on the
 next tick. Marking it first loses a hand-made arrangement silently, which is how
-2026-12-01's 10:29 realignment disappeared.
+2026-12-01's 10:29 realignment disappeared. The same holds for a save that
+*fails*: `WATCH_STAT` is assigned only in the branch where `snapshot_to` returned
+true, so an unwritable profile or a full disk is retried on every tick instead of
+being marked as seen — with one warning per distinct change, not one per tick.
 
 **A wake is not an unplug.** `sleep` does not advance while the machine is
 suspended, the wall clock does, so a tick more than `SUSPEND_GAP` (30 s) after
