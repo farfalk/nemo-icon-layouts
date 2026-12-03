@@ -6,7 +6,7 @@
 2. Run `make check` before pushing — shellcheck and bats must pass.
 3. Keep changes minimal and focused. Match existing style.
 4. Read [AGENTS.md](AGENTS.md) — it documents invariants that are easy to break by
-   accident, and [README.md](README.md) for how Nemo decides what it decides.
+   accident, and [README.md](README.md) for what the tool does and how to run it.
 
 ## What this project will not take
 
