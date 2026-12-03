@@ -673,7 +673,7 @@ EOF
 }
 
 @test "the user unit runs --watch, and carries no ExecStop the lock would break" {
-    local unit="${BATS_TEST_DIRNAME}/../systemd/nemo-icon-layouts-watch.service"
+    local unit="${BATS_TEST_DIRNAME}/../nemo-icon-layouts-watch.service"
     [ -f "$unit" ]
     grep -qx 'ExecStart=%h/.local/bin/nemo-icon-layouts --watch' "$unit"
     ! grep -q '^ExecStop=' "$unit"
@@ -684,7 +684,7 @@ EOF
 }
 
 @test "an autostart entry starts the watcher from inside the session" {
-    local d="${BATS_TEST_DIRNAME}/../autostart/nemo-icon-layouts-watch.desktop"
+    local d="${BATS_TEST_DIRNAME}/../nemo-icon-layouts-watch.desktop"
     [ -f "$d" ]
     grep -qx 'Exec=systemctl --user start nemo-icon-layouts-watch' "$d"
     grep -qx 'X-GNOME-Autostart-enabled=true' "$d"

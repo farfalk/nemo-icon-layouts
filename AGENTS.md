@@ -135,7 +135,7 @@ stays as history.
 
 **The unit is started by the autostart entry, never by `enable`.**
 `graphical-session.target` is never activated by Cinnamon, so a unit wanted by it
-is enabled and never started. `autostart/nemo-icon-layouts-watch.desktop` starts
+is enabled and never started. `nemo-icon-layouts-watch.desktop` starts
 it from inside the session, the first moment `DISPLAY` exists. Do not put
 `WantedBy=`, `PartOf=` or `After=graphical-session.target` back.
 

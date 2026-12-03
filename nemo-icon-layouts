@@ -104,7 +104,7 @@ Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
   --watch     stay up, hold the lock, and restore on every topology change.
               Keeps the current arrangement stored as Nemo saves it, and warns
               once per topology when auto-arrange is on. The systemd user unit
-              runs this: systemd/nemo-icon-layouts-watch.service.
+              runs this: nemo-icon-layouts-watch.service.
   --dry-run   with --restore or --undo: print every write, perform none.
   --force     with --save: replace the profile, keeping one generation.
   --version   print the version.

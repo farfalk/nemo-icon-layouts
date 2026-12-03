@@ -3,8 +3,8 @@ BINDIR  ?= $(PREFIX)/bin
 UNITDIR ?= $(HOME)/.config/systemd/user
 AUTOSTARTDIR ?= $(HOME)/.config/autostart
 SCRIPT  := nemo-icon-layouts
-UNIT    := systemd/nemo-icon-layouts-watch.service
-DESKTOP := autostart/nemo-icon-layouts-watch.desktop
+UNIT    := nemo-icon-layouts-watch.service
+DESKTOP := nemo-icon-layouts-watch.desktop
 
 .PHONY: all install uninstall lint test check version help
 
