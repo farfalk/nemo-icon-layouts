@@ -48,7 +48,8 @@ not happen, or did not read back. Do not renumber. 1 means "this machine cannot
 be managed", so it is never the code for a failed write.
 
 **The gate to honour a stored position is the absence of
-`nemo-icon-view-layout-timestamp`,** per `docs/timestamp-gate.md`. Deleting that
+`nemo-icon-view-layout-timestamp`,** measured in `README.md` and tabulated
+there. Deleting that
 key is per-restore, because Nemo re-stamps it on every load.
 
 **`auto-layout` is the real precondition.** `nemo-icon-view-auto-layout` must be
@@ -122,7 +123,7 @@ the keyfile's first line.
 
 One `gio` process per file (`gio info` takes a comma-separated attribute list), and
 three `gio set` per file written. 24 icons is ~1 s; 5,000 would be minutes. That
-limit is in `PLAN.md`, not a surprise to be discovered later.
+limit is in `README.md`, not a surprise to be discovered later.
 
 `--watch` is a 3 s `xrandr` sweep, not `udevadm`: two topology changes on this
 machine produced zero DRM uevents, and `udevadm trigger` needs root, so the udev

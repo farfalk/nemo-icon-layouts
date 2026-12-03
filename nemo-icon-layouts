@@ -724,7 +724,7 @@ may_save() {  # key
 # Rewrites only the sections named in the control file, and drops
 # nemo-icon-view-layout-timestamp from every group on the way past. That
 # deletion is the gate: with no layout timestamp Nemo honours every stored
-# position, specials included (docs/timestamp-gate.md). Comments, ordering and
+# position, specials included (README.md). Comments, ordering and
 # every section the profile does not mention come out byte for byte.
 # The control file's first line is "@" so it is never empty: an empty first file
 # makes FNR == NR eat the keyfile's first line.

@@ -33,7 +33,7 @@ came back at those exact coordinates after a replug and a second unplug at
 - Exit codes as API: `0` ok, `1` not manageable, `2` bad invocation, `3` no
   profile for this topology, `4` lock held, `5` overwrite refused, `6` desktop
   did not stop or return, `7` a write did not read back.
-- `docs/timestamp-gate.md`: the four-row probe that established how Nemo decides
+- The four-row P0 probe (tabulated in `README.md`) that established how Nemo decides
   whether to honour a stored position.
 - `autostart/nemo-icon-layouts-watch.desktop`: starts the watcher when you log in.
   `systemctl --user enable` cannot do it, because Cinnamon never activates

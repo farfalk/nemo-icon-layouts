@@ -6,7 +6,7 @@
 2. Run `make check` before pushing — shellcheck and bats must pass.
 3. Keep changes minimal and focused. Match existing style.
 4. Read [AGENTS.md](AGENTS.md) — it documents invariants that are easy to break by
-   accident, and [PLAN.md](PLAN.md) for why each decision is what it is.
+   accident, and [README.md](README.md) for how Nemo decides what it decides.
 
 ## What this project will not take
 
@@ -33,7 +33,7 @@ without it. Two are worth reading before you touch either: the clamp test in
 
 Anything touching the two stores, the lock, or the desktop lifecycle should be
 proven on a real machine too, and the command output pasted into the commit
-message. "Looks right" is not a phase exit here.
+message. "Looks right" is not proof.
 
 ## AI-assisted contributions
 
