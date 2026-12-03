@@ -155,6 +155,13 @@ in flight (`RESTART=1`: the keyfile on disk is half of one) and until every live
 monitor carries a layout stamp, because that is exactly when a capture cannot
 tell live rows from history.
 
+**A killed run cannot report an exit code.** Bash hands the caller 128+N when the
+shell dies of a signal, whatever the `EXIT` trap returns, so `on_exit`'s
+`rc=$EX_VERIFY` fires only for an exit that is *not* a signal death. Do not write
+a test that expects 7 from a killed restore — assert on the mark and on the
+profile instead. What protects the profile is `.restore-failed` on disk before the
+first write, not the code.
+
 **One writer, one guard, one reader.** `write_profile` is the only place a
 profile is written; `may_save` is the only place "not over a failed restore" is
 decided; `profile_key` is the only place a directory is turned back into a key.

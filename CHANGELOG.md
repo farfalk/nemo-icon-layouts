@@ -41,10 +41,13 @@ came back at those exact coordinates after a replug and a second unplug at
 
 ### Fixed
 
-- A write that was killed — a signal, an OOM, a logout during a restore — exited
-  **0** with the desktop half-applied and nothing marking the profile. The mark is
-  now written before the first write instead of after the last, and reaching the
-  exit trap with the desktop still stopped is exit 7.
+- A write killed mid-flight — a signal, an OOM, a logout during a restore — left
+  the desktop half-applied with nothing marking the profile, so the next tick (or
+  the next login) saved that half state over the profile it came from. The mark is
+  now written *before* the first write. Note what a kill cannot do: a death by
+  signal is reported to the caller as 128+N whatever the exit trap returns, so the
+  trap reports 7 only when it is reached with the desktop still stopped, and it is
+  the mark on disk, not the code, that protects the profile.
 - The snapshot taken on SIGTERM ignored the two rules every tick obeys, so an exit
   during a restore captured a half-written keyfile, and an exit right after a
   switch could re-import a year of unmounted volumes. It now refuses while a

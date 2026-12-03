@@ -832,6 +832,51 @@ EOF
     [ "$stored" = "46,198" ]
 }
 
+@test "a restore killed mid-write keeps the profile and marks it" {
+    # a file icon, so the gvfs write loop actually runs and can be interrupted
+    local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
+    : >"$note"
+    put_store "$note" metadata::nemo-icon-position 100,200
+    put_store "$note" metadata::monitor 0
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    local before
+    before=$(md5sum <"$P/icons")
+    set_kf home nemo-icon-position 300,400
+
+    # The script's own child, killed while the script waits for it. The mark has
+    # to already be on disk: written after the last write, a kill in between
+    # leaves nothing behind, and the next tick saves the half-applied screen.
+    mkdir -p "$FIX/killmid"
+    cat >"$FIX/killmid/gio" <<'EOF'
+#!/bin/sh
+if [ "$1" = set ] && [ ! -e "$GIO_KILLED" ]; then
+    : >"$GIO_KILLED"
+    kill -TERM "$PPID"
+    sleep 0.3
+    exit 0
+fi
+exec "$GIO_REAL" "$@"
+EOF
+    chmod +x "$FIX/killmid/gio"
+    export GIO_KILLED="$FIX/gio.killed" GIO_REAL="$PH/gio"
+
+    run env PATH="$FIX/killmid:$PATH" "$NL" --restore
+    # a death by signal is 128+N to the caller whatever the trap returns
+    [ "$status" -ne 0 ]
+    [ -e "$P/.restore-failed" ]
+    [ "$(md5sum <"$P/icons")" = "$before" ]
+}
+
+@test "--check names a profile whose restore did not finish" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+    : >"$P/.restore-failed"
+
+    run "$NL" --check
+    [[ "$output" == *"HDMI-0=1920x1080+eDP-1-1=1680x1050 did not finish"* ]]
+}
+
 @test "a truncated record is refused with a name, not a crash on an unset field" {
     make_profile "$P" m 0 HDMI-0 127 92 0 k home 300
     run "$NL" --restore
