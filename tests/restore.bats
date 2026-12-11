@@ -189,3 +189,45 @@ load test_helper
     [ "$status" -eq 4 ]
     [[ "$output" == *"another instance holds"* ]]
 }
+
+@test "eDP-2 finds a profile saved under eDP-1: the panel index is not identity" {
+    # The index in front of eDP moves on its own (eDP-1-1, eDP-1-2, eDP-2 across
+    # a resume and a driver update), so a rename must not cost the arrangement.
+    # This is the wider case: not a trailing index, a different one entirely.
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1=1680x1050" \
+        m 0 HDMI-0 127 92 0 m 1 eDP-1 130 100 0 k home 300 400 1 1
+    printf 'epd2\n' >"$XRANDR_MODE"
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"no profile for"* ]]
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
+}
+
+@test "--from applies the profile it names, not the capture the topology has" {
+    # A first visit saves whatever is on screen, which then shadows the profile
+    # under the same screens. --from is the way past that shadow.
+    make_profile "$P" m 0 HDMI-0 127 92 0 m 1 eDP-1-1 130 100 0 k home 46 198 1 1
+    make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/HDMI-0=1920x1080+eDP-1=1680x1050" \
+        m 0 HDMI-0 127 92 0 m 1 eDP-1 130 100 0 k home 300 400 1 1
+
+    run "$NL" --restore
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "46,198" ]
+
+    run "$NL" --restore --from HDMI-0=1920x1080+eDP-1=1680x1050
+    [ "$status" -eq 0 ]
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
+}
+
+@test "--from with a key that has no profile exits 3 and names what exists" {
+    make_profile "$P" m 0 HDMI-0 127 92 0 m 1 eDP-1-1 130 100 0 k home 46 198 1 1
+    # profile_key prints the topology file when there is one, so let this profile
+    # advertise the key the listing is meant to show
+    printf 'HDMI-0=1920x1080+eDP-1-1=1680x1050\n' >"$P/topology"
+
+    run "$NL" --restore --from HDMI-0=1024x768
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"no profile for HDMI-0=1024x768"* ]]
+    [[ "$output" == *"HDMI-0=1920x1080+eDP-1-1=1680x1050"* ]]
+}

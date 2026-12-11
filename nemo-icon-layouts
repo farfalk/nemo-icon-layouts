@@ -52,6 +52,7 @@ PROG=${0##*/}
 FAILS=0
 DRY=0
 FORCE=0
+FROM=''
 RESTART=0
 CTL=''
 GV=()
@@ -87,7 +88,7 @@ usage() {
 $PROG $VERSION — remember Nemo desktop icon positions per display topology
 
 Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
-              [--dry-run] [--force]
+              [--dry-run] [--force] [--from KEY]
 
   --check     probe this machine: session, Nemo, both stores, topology, view
               flags, grid pitch, and whether nemo-grid-compensator is running.
@@ -107,6 +108,10 @@ Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
               runs this: nemo-icon-layouts-watch.service.
   --dry-run   with --restore or --undo: print every write, perform none.
   --force     with --save: replace the profile, keeping one generation.
+  --from KEY  with --restore: apply the profile with this exact topology key
+              instead of the one for the screens attached now, as --list
+              prints them. The way back to a profile that a first visit to a
+              renumbered connector set has since taken over.
   --version   print the version.
   --help      print this.
 
@@ -411,11 +416,13 @@ load_outputs() {
     [ "$OUT_N" -gt 0 ]
 }
 
-# The output index of the internal panel is not identity: eDP-1-1 and eDP-1-2
-# are the same physical screen, and the nvidia provider renumbers it across a
-# resume. Only eDP is collapsed — DP-1-5 and DP-1-6 are different connectors.
+# The output index of the internal panel is not identity: eDP-1, eDP-1-1,
+# eDP-1-2 and eDP-2 are the same physical screen, and the nvidia provider
+# renumbers it across a resume, on a driver update, and when X picks it up
+# through a different GPU. Only eDP is collapsed: DP-1-5 and DP-1-6 are
+# different connectors.
 normalise_conn() {
-    printf '%s' "$1" | sed -E 's/^(eDP-[0-9]+)-[0-9]+$/\1/'
+    printf '%s' "$1" | sed -E 's/^eDP-[0-9]+(-[0-9]+)?$/eDP/'
 }
 
 # "<index> <W> <H>" for a connector, or nothing when it is not connected now.
@@ -597,12 +604,12 @@ profile_dir() {
     printf '%s/profiles/%s' "$(state_dir)" "$key"
 }
 
-# The internal panel is one physical output, but the nvidia provider renumbers it
-# across a resume: eDP-1-1 became eDP-1-2 at 2026-12-02 08:12 with the cable
-# untouched. Only eDP is collapsed, because DP-1-5 and DP-1-6 are genuinely
-# different connectors.
+# The internal panel is one physical output, but the index in front of it is not
+# stable: eDP-1-1 became eDP-1-2 on 2026-12-02 with the cable untouched, and
+# eDP-2 by 2026-12-11. Only eDP is collapsed, because DP-1-5 and DP-1-6 are
+# genuinely different connectors.
 normalise_key() {
-    printf '%s' "$1" | sed -E 's/(eDP-[0-9]+)-[0-9]+=/\1=/g'
+    printf '%s' "$1" | sed -E 's/eDP-[0-9]+(-[0-9]+)?=/eDP=/g'
 }
 
 # The profile for this key, or one whose name differs only by that index: a
@@ -1065,7 +1072,14 @@ run_apply() {  # restore | undo
     manageable || return "$EX_NA"
 
     if [ "$verb" = restore ]; then
-        key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
+        # --from names the profile outright: an exact name wins over the
+        # capture that today's topology has, which is the only way to reach a
+        # slot a first-visit save has taken over.
+        if [ -n "$FROM" ]; then
+            key=$FROM
+        else
+            key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
+        fi
         if ! resolve_profile "$key"; then
             err "no profile for $key"
             list_available
@@ -1312,6 +1326,16 @@ main() {
             --save | --snapshot | --restore | --undo | --watch) mode=${1#--} ;;
             --dry-run) DRY=1 ;;
             --force) FORCE=1 ;;
+            --from)
+                FROM=${2:-}
+                case $FROM in
+                    '' | -*)
+                        err '--from needs a topology key, as --list prints it'
+                        return "$EX_USAGE"
+                        ;;
+                esac
+                shift
+                ;;
             --version | -V) mode=version ;;
             --help | -h) mode=help ;;
             -*)
@@ -1341,6 +1365,10 @@ main() {
     fi
     if [ "$FORCE" -eq 1 ] && [ "$mode" != save ]; then
         err '--force only makes sense with --save'
+        return "$EX_USAGE"
+    fi
+    if [ -n "$FROM" ] && [ "$mode" != restore ]; then
+        err '--from only makes sense with --restore'
         return "$EX_USAGE"
     fi
 

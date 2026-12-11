@@ -97,6 +97,7 @@ nemo-icon-layouts --save                   # save this topology's arrangement
 nemo-icon-layouts --save --force           # replace it, keeping one generation
 nemo-icon-layouts --restore                # put it back
 nemo-icon-layouts --restore --dry-run      # print every write, perform none
+nemo-icon-layouts --restore --from KEY     # put back the profile with that key
 nemo-icon-layouts --undo                   # back to before the last restore
 nemo-icon-layouts --watch                  # stay up: restore on a switch, keep this one saved
 ```
@@ -134,9 +135,22 @@ it was applying, and nothing saves over that profile until a restore finishes or
 - **One `gio info` per file read, three `gio set` per file written.** A couple of
   dozen icons take about a second; 5,000 would take minutes.
 - **3 s polling.** A topology switch costs up to 3 s of latency.
+- **A mode set after login is a topology switch.** An autostart helper that
+  calls `xrandr --mode`, or a settings applet re-applying a layout, changes the
+  key, so the watcher restores a profile and re-places every icon on every
+  login, up to 3 s in. Set the mode before the desktop starts instead, in the
+  display manager's setup script or the desktop's own stored monitor
+  configuration. The watcher then settles on the live topology with nothing to
+  restore.
 - **`metadata::monitor` is not always obeyed.** A profile that names one monitor
   for every icon restored onto that monitor, and Nemo still drew some of them on
   the other panel. The positions survive; the window is Nemo's call.
+- **X11 only.** The tool reads and writes Nemo's X11 desktop window, and refuses
+  to run under a Wayland session (`nemo-icon-layouts: this tool is X11 only`).
+  Started anyway, it exits 1 and its unit restarts it every few seconds. Leave
+  the watcher disabled on a Wayland login. A Wayland port is needed once Linux
+  Mint 27 ships Cinnamon 6.8, where the Wayland session stops being experimental
+  and becomes the default path.
 
 ## Uninstall
 

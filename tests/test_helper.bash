@@ -129,6 +129,17 @@ EOF
 # "fallback" is the panel alone at a mode X picked instead of 1680x1050, and
 # "renamed" is the same two outputs with the internal panel renumbered by the
 # driver, which is what a resume did on 2026-12-02
+if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = epd2 ]; then
+    cat <<'OUT'
+Screen 0: minimum 8 x 8, current 3600 x 1080, maximum 32767 x 32767
+HDMI-0 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 598mm x 336mm
+   1920x1080     60.00*+
+eDP-2 connected 1680x1050+1920+0 (normal left inverted right x axis y axis) 340mm x 220mm
+   1680x1050     60.00*+
+DP-1 disconnected (normal left inverted right x axis y axis)
+OUT
+    exit 0
+fi
 if [ -f "$XRANDR_MODE" ] && [ "$(cat "$XRANDR_MODE")" = renamed ]; then
     cat <<'OUT'
 Screen 0: minimum 8 x 8, current 3600 x 1080, maximum 32767 x 32767

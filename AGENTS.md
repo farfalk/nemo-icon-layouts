@@ -127,11 +127,19 @@ off the screen. What does not fit is folded by `fit_pos` into the first free cel
 never onto a cell another icon holds. `fit_pos` must not be called in a command
 substitution: it records its cells in `FIT_USED`, and a subshell discards them.
 
-**The eDP index is not identity.** The nvidia provider renumbers its internal
-output across a resume. `existing_profile_dir` ignores a trailing `-N` on `eDP-*`
-and only there, because `DP-1-5` and `DP-1-6` are different connectors. Saves go
-through `profile_dir`, so a renamed output gains its own directory and the old one
-stays as history.
+**The eDP index is not identity.** The panel has been `eDP-1-1`, `eDP-1-2`,
+`eDP-1` and `eDP-2` on the same cable, across resumes and a driver update.
+`normalise_conn` and `normalise_key` drop the whole index, in any position, so
+`eDP-1` and `eDP-2` are one screen. `mon_of` goes through `normalise_conn` too,
+so a profile whose monitor records name the old connector still resolves; without
+that, every icon in it is skipped as not connected. Only eDP is collapsed:
+`DP-1-5` and `DP-1-6` are different connectors. Saves go through `profile_dir`,
+so a renamed output gains its own directory and the old one stays as history.
+
+**`--restore --from KEY` names a profile outright,** and the exact directory name
+is checked before any normalised match. That is the only way back to a profile
+that a first-visit capture under a renumbered connector set now shadows, and it
+is why the near-miss fallback must never outrank an exact name.
 
 **The unit is started by the autostart entry, never by `enable`.**
 `graphical-session.target` is never activated by Cinnamon, so a unit wanted by it

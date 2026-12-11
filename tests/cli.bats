@@ -57,3 +57,15 @@ load test_helper
     [ "$status" -eq 2 ]
     [[ "$output" == *"--force only makes sense"* ]]
 }
+
+@test "--from without --restore is a usage error" {
+    run "$NL" --save --from HDMI-0=1920x1080
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--from only makes sense"* ]]
+}
+
+@test "--from with no key is a usage error" {
+    run "$NL" --restore --from
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--from needs a topology key"* ]]
+}
