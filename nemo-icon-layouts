@@ -1178,6 +1178,27 @@ have_layout_stamp() {
     return 0
 }
 
+# Icon records of a profile as text, one per line, with the layout timestamp of
+# the m records blanked: Nemo re-stamps it at every load, so it always differs.
+norm_icons() {  # icons file
+    tr '\0' '\n' <"$1" | paste -d'\t' - - - - - - |
+        awk -F'\t' '$1 == "m" { $6 = "" } { print }'
+}
+
+# True when the live stores hold exactly the profile's arrangement. A boot on
+# the topology the profile was saved for must not stop the desktop only to
+# write identical values back; a boot after the arrangement changed must restore.
+profile_matches() {  # profile dir
+    local tmp
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/nemo-icon-layouts.XXXXXX") || return 1
+    if snapshot_to "$tmp" && diff <(norm_icons "$tmp/icons") <(norm_icons "$1/icons") >/dev/null; then
+        rm -rf "$tmp"
+        return 0
+    fi
+    rm -rf "$tmp"
+    return 1
+}
+
 # D13, structurally: a profile is only ever written for the topology we are still
 # on, so the scramble that follows a switch can never land in the slot we left.
 watch_store() {
@@ -1218,7 +1239,7 @@ watch_store() {
 }
 
 watch_switch() {
-    local key dir
+    local key dir from=$WATCH_KEY
     if ! watch_settle; then
         err 'watch: the displays did not settle'
         return 1
@@ -1237,22 +1258,35 @@ watch_switch() {
         say "watch: every connected output has a mode"
     fi
 
+    # The boot arrives here too, with an empty WATCH_KEY: a keyfile left behind by
+    # another arrangement must be restored, not saved over the profile for the
+    # topology that is actually up (2026-12-14 14:00).
     if resolve_profile "$key"; then
         dir=$PROFILE_DIR
-        if ! snapshot_to "$(state_dir)/pre-restore"; then
-            err 'watch: could not snapshot before the restore; leaving this switch for the next tick'
-            return 1
-        fi
-        mark_failed "$dir"
-        if apply_dir "$dir" restore; then
-            clear_failed "$dir"
-            if [ "$PROFILE_NEAR" -eq 1 ]; then
-                say "watch: $WATCH_KEY -> $key, restored from $(basename "$dir") at another resolution"
+        if profile_matches "$dir"; then
+            if [ -z "$from" ]; then
+                say "watch: boot on $key already matches the saved profile"
             else
-                say "watch: $WATCH_KEY -> $key, restored"
+                say "watch: $from -> $key already matches $(basename "$dir")"
             fi
         else
-            err "watch: restoring $key failed; not saving over it until it is restored again"
+            if ! snapshot_to "$(state_dir)/pre-restore"; then
+                err 'watch: could not snapshot before the restore; leaving this switch for the next tick'
+                return 1
+            fi
+            mark_failed "$dir"
+            if apply_dir "$dir" restore; then
+                clear_failed "$dir"
+                if [ "$PROFILE_NEAR" -eq 1 ]; then
+                    say "watch: ${from:-boot} -> $key, restored from $(basename "$dir") at another resolution"
+                elif [ -z "$from" ]; then
+                    say "watch: boot on $key, restored"
+                else
+                    say "watch: $from -> $key, restored"
+                fi
+            else
+                err "watch: restoring $key failed; not saving over it until it is restored again"
+            fi
         fi
     else
         watch_warn "first:$key" "First time on $key. Your arrangement will be remembered."
@@ -1293,11 +1327,14 @@ run_watch() {
     take_lock || return
     key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
 
-    WATCH_KEY=$key
+    # The boot is a switch into whatever topology is up: the first tick runs the
+    # same settle/resolve/restore path as a cable event, so a keyfile left by
+    # another arrangement cannot be saved over the profile for this one.
+    WATCH_KEY=''
     WATCH_STAT=''
     WATCH_WARNED=''
     WATCH_WAKE=0
-    say "watch: settled on $key"
+    say "watch: starting on $key"
     trap watch_stop TERM INT
 
     last=$(date +%s)

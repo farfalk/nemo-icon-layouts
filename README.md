@@ -56,6 +56,9 @@ longer fits into a free cell rather than off the screen.
 `--watch` sweeps `xrandr` every 3 s and stores the arrangement as Nemo saves it,
 so a hand rearrangement is kept without typing `--save`. It polls rather than
 using udev, because a change on an already-connected output emits no DRM uevent.
+At startup it treats the boot as a switch: if a saved profile for the live
+topology differs from the current stores it restores it, and if they already
+match it does nothing, so a normal login does not restart the desktop.
 
 ## Requirements
 
@@ -99,7 +102,7 @@ nemo-icon-layouts --restore                # put it back
 nemo-icon-layouts --restore --dry-run      # print every write, perform none
 nemo-icon-layouts --restore --from KEY     # put back the profile with that key
 nemo-icon-layouts --undo                   # back to before the last restore
-nemo-icon-layouts --watch                  # stay up: restore on a switch, keep this one saved
+nemo-icon-layouts --watch                  # stay up: restore on a switch or at startup, keep this one saved
 ```
 
 `--check`, `--list`, `--version`, `--help` and `--dry-run` write nothing at all.
@@ -137,11 +140,11 @@ it was applying, and nothing saves over that profile until a restore finishes or
 - **3 s polling.** A topology switch costs up to 3 s of latency.
 - **A mode set after login is a topology switch.** An autostart helper that
   calls `xrandr --mode`, or a settings applet re-applying a layout, changes the
-  key, so the watcher restores a profile and re-places every icon on every
-  login, up to 3 s in. Set the mode before the desktop starts instead, in the
+  key, so the watcher restores a profile and re-places every icon, up to 3 s in,
+  on every login. Set the mode before the desktop starts instead, in the
   display manager's setup script or the desktop's own stored monitor
-  configuration. The watcher then settles on the live topology with nothing to
-  restore.
+  configuration. The watcher then finds the stores already matching the profile
+  at startup and restores nothing.
 - **`metadata::monitor` is not always obeyed.** A profile that names one monitor
   for every icon restored onto that monitor, and Nemo still drew some of them on
   the other panel. The positions survive; the window is Nemo's call.

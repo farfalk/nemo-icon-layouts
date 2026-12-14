@@ -104,7 +104,16 @@ special's drop writes the keyfile, a file icon's position lives in gvfs, and a
 file-only drag may never touch the keyfile. `watch_store` stats both and assigns
 the seen-state only after `snapshot_to` succeeds, so a change seen during a
 restart, or a failed save, is retried on the next tick. One warning per distinct
-change, not one per tick.
+change, not one per tick. The gvfs side is stat-ed as `home*`, database plus
+`home-*.log` journals: gvfsd-metadata merges the journal into `home` only every
+60 s or at 32 KB, so stat-ing `home` alone can miss a drag for a minute or more.
+
+**A boot is a switch.** The watcher starts with no key, so the first tick runs
+the same settle/resolve/restore path as a cable event. If the live stores already
+equal the profile for the topology that is up (layout timestamp ignored, Nemo
+re-stamps it every load) it logs and does not restart the desktop; otherwise it
+restores, so a keyfile left behind by another arrangement is fixed instead of
+saved over the profile (2026-12-14 14:00).
 
 **The watcher stores only what it can trust.** `profiles/<key>` is written only
 while the topology is still `<key>`, so a scramble after a switch cannot land in

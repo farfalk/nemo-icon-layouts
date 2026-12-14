@@ -27,13 +27,13 @@ load test_helper
     make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
         m 0 eDP-1-1 127 92 0 k home 300 400 0 1
 
-    ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
+    ( sleep 8; printf 'one\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 13
+    sleep 16
     stop_watch
 
-    grep -q 'watch: settled on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
+    grep -q 'watch: starting on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
     grep -q 'watch: HDMI-0=1920x1080+eDP-1-1=1680x1050 -> eDP-1-1=1680x1050, restored' "$FIX/watch.log"
     # the fixture's unplugged topology still lists HDMI-0 as connected, just
     # without a mode, so the switch has to say which of the two it saw
@@ -42,10 +42,10 @@ load test_helper
 }
 
 @test "--watch says one line the first time it lands on an unknown topology" {
-    ( sleep 4; printf 'one\n' >"$XRANDR_MODE" ) &
+    ( sleep 8; printf 'one\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 13
+    sleep 16
     stop_watch
 
     grep -q 'First time on eDP-1-1=1680x1050' "$FIX/watch.log"
@@ -63,7 +63,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 4
+    sleep 7
 
     printf "'false'\n" >"$GSETTINGS_STATE"    # the desktop is coming back: pgrep says no
     sleep 1
@@ -91,7 +91,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 4
+    sleep 7
 
     # only gvfs changes: the keyfile is left alone, exactly like a file-only drag
     put_store "$note" metadata::nemo-icon-position 640,480
@@ -129,6 +129,36 @@ load test_helper
     stop_watch
 }
 
+@test "a boot whose keyfile already matches the profile does not restart the desktop" {
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 8
+    stop_watch
+
+    grep -q 'watch: starting on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
+    grep -q 'watch: boot on HDMI-0=1920x1080+eDP-1-1=1680x1050 already matches the saved profile' "$FIX/watch.log"
+    ! grep -q ', restored' "$FIX/watch.log"
+}
+
+@test "a boot whose keyfile was left by another arrangement restores the profile" {
+    # the keyfile says home is at 46,198; the profile for the topology that is up
+    # says 300,400, as it did at 2026-12-14 14:00 when the laptop came up alone
+    make_profile "$P" m 0 HDMI-0 127 92 0 m 1 eDP-1-1 130 100 0 k home 300 400 0 1
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 8
+    stop_watch
+
+    grep -q 'watch: boot on HDMI-0=1920x1080+eDP-1-1=1680x1050, restored' "$FIX/watch.log"
+    [ "$(get_kf home nemo-icon-position)" = "300,400" ]
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - | awk -F'\t' '$2 == "home" { print $3 "," $4 }')
+    [ "$stored" = "300,400" ]
+}
+
 @test "a profile entry for a file that is gone is skipped, not fatal" {
     local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
     local gone="$NEMO_ICON_LAYOUTS_DESKTOP/gone.txt"
@@ -157,7 +187,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 4
+    sleep 7
     set_kf home nemo-icon-position 300,400    # a change the watcher would save
     sleep 5
 
