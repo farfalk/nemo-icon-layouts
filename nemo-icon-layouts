@@ -1186,7 +1186,10 @@ watch_store() {
     # store and may never touch the keyfile: watching only the keyfile means the
     # 15 file icons are captured once, at the switch, and never again.
     if ! kf=$(stat -c '%Y.%s' "$(keyfile_path)" 2>/dev/null); then return 0; fi
-    gv=$(stat -c '%Y.%s' "$(gvfs_dir)/home" 2>/dev/null) || gv=none
+    # home* too: gvfsd-metadata journals every write to home-*.log and merges it
+    # into home only every 60 s or when the journal fills, so stat-ing home
+    # alone can miss a drag for a minute or longer
+    gv=$(stat -c '%n %Y.%s' "$(gvfs_dir)"/home* 2>/dev/null) || gv=none
     st="$kf/$gv"
     if [ "$st" = "${WATCH_STAT:-}" ]; then return 0; fi
     # Nothing below consumes the change before it has been committed. A change

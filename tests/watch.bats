@@ -104,6 +104,31 @@ load test_helper
     stop_watch
 }
 
+@test "a drag that lands only in the gvfs journal log is still saved" {
+    local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
+    : >"$note"
+    put_store "$note" metadata::nemo-icon-position 100,200
+    put_store "$note" metadata::monitor 0
+
+    run "$NL" --save
+    [ "$status" -eq 0 ]
+
+    "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    sleep 7
+
+    # gvfsd-metadata appends to home-*.log first and merges into home only every
+    # 60 s or at 32 KB, so the stat of home alone would not move
+    put_store_journal "$note" metadata::nemo-icon-position 640,480
+    sleep 5
+
+    stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - |
+        awk -F'\t' '$1 == "f" && $2 ~ /note[.]txt$/ { print $3 "," $4 }')
+    [ "$stored" = "640,480" ]
+
+    stop_watch
+}
+
 @test "a profile entry for a file that is gone is skipped, not fatal" {
     local note="$NEMO_ICON_LAYOUTS_DESKTOP/note.txt"
     local gone="$NEMO_ICON_LAYOUTS_DESKTOP/gone.txt"

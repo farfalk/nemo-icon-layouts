@@ -92,17 +92,28 @@ set_kf() {  # section, key, value
 
 store_key() { printf '%s' "$1" | tr '/' '%'; }
 
-put_store() {  # path, attribute, value
+store_write() {  # path, attribute, value — the fake gio store only
     local f="$GIO_STORE/$(store_key "$1")"
     mkdir -p "$GIO_STORE"
     [ -f "$f" ] || : >"$f"
     awk -v k="$2" '$1 != k' "$f" >"$f.tmp"
     printf '%s %s\n' "$2" "$3" >>"$f.tmp"
     mv "$f.tmp" "$f"
+}
+
+put_store() {  # path, attribute, value
+    store_write "$@"
     # real gio also rewrites the metadata store the watcher stats for changes,
     # and a test that only writes $GIO_STORE gives the watcher no signal at all.
     # touch, not >>: a zero-byte append never moves the mtime.
     touch "$XDG_DATA_HOME/gvfs-metadata/home"
+}
+
+put_store_journal() {  # path, attribute, value — the way gvfsd-metadata really writes
+    store_write "$@"
+    # the write lands in home-*.log first; home itself moves only when the
+    # journal merges, every 60 s or at 32 KB
+    printf 'journal\n' >>"$XDG_DATA_HOME/gvfs-metadata/home-journal.log"
 }
 
 get_store() { sed -n "s/^$2 //p" "$GIO_STORE/$(store_key "$1")" 2>/dev/null || true; }
