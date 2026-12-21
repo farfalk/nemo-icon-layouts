@@ -3,6 +3,21 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Wayland sessions are managed alongside X11. Nemo still runs through XWayland,
+  so both stores and the write path are unchanged; xrandr must name the real
+  connectors, and a session showing only XWayland placeholder outputs
+  (`XWAYLAND0`, `default`) is refused with exit 1 rather than managed with
+  garbage topology keys.
+
+### Fixed
+
+- The watcher no longer restart-loops every few seconds on a Wayland login: the
+  session check that refused Wayland now accepts it.
+
 ## [0.1.0] - 2026-12-01
 
 ### Added

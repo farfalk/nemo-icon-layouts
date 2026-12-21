@@ -30,10 +30,18 @@ load test_helper
     [[ "$output" == *"--dry-run only makes sense"* ]]
 }
 
-@test "--watch refuses a machine it cannot manage" {
-    XDG_SESSION_TYPE=wayland run "$NL" --watch
+@test "--watch refuses a session type it cannot manage" {
+    XDG_SESSION_TYPE=mir run "$NL" --watch
     [ "$status" -eq 1 ]
-    [[ "$output" == *"X11 only"* ]]
+    [[ "$output" == *"X11 and Wayland only"* ]]
+}
+
+@test "--watch runs in a Wayland session whose xrandr names real connectors" {
+    XDG_SESSION_TYPE=wayland "$NL" --watch >"$FIX/watch.log" 2>&1 &
+    WPID=$!
+    wait_boot "$FIX/watch.log"
+    stop_watch
+    grep -qE 'watch: boot|watch: First time on' "$FIX/watch.log"
 }
 
 @test "the user unit runs --watch, and carries no ExecStop the lock would break" {

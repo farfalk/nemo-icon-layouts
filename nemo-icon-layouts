@@ -120,7 +120,7 @@ Usage: $PROG [--check | --list | --save | --snapshot | --restore | --undo]
 
 Exit codes
   0  ok
-  1  cannot be managed here: Wayland, no Nemo, no gio, or auto-layout on
+  1  cannot be managed here: unsupported session, no Nemo, no gio, or auto-layout on
   2  bad invocation
   3  no profile for this topology, or nothing to undo
   4  another instance holds the lock
@@ -250,7 +250,11 @@ run_check() {
     row session "$st"
     case $st in
         x11) ;;
-        *) bad session 'not X11 — this tool is X11 only' ;;
+        wayland)
+            placeholder_connectors &&
+                bad session 'xrandr names only XWayland placeholder connectors'
+            ;;
+        *) bad session "unsupported session type '$st' (X11 and Wayland only)" ;;
     esac
 
     if command -v nemo >/dev/null 2>&1; then
@@ -398,6 +402,15 @@ outputs_without_mode() {
             if (!mode) out = out " " $1
         }
         END { if (out != "") printf "%s", substr(out, 2) }'
+}
+
+# On Wayland, xrandr must name real connectors: XWayland's placeholder outputs
+# (XWAYLAND0, default) would make every topology key garbage, so a session
+# showing only those is refused, not managed. Succeeds when a placeholder is
+# present; an empty list (no xrandr, nothing connected) is not a placeholder
+# and is caught by load_outputs instead.
+placeholder_connectors() {
+    outputs | awk '{print $1}' | grep -qxE 'XWAYLAND[0-9]*|default'
 }
 
 load_outputs() {
@@ -822,7 +835,14 @@ manageable() {
         err 'bash 4.4 or newer is required (mapfile -d)'
         return 1
     fi
-    [ "${XDG_SESSION_TYPE:-}" = x11 ] || { err 'this tool is X11 only'; return 1; }
+    case ${XDG_SESSION_TYPE:-} in
+        x11) ;;
+        wayland)
+            placeholder_connectors &&
+                { err 'wayland session, but xrandr names only XWayland placeholder connectors'; return 1; }
+            ;;
+        *) err "cannot manage session type '${XDG_SESSION_TYPE:-unknown}' (X11 and Wayland only)"; return 1 ;;
+    esac
     for g in nemo gio gsettings pgrep flock; do
         command -v "$g" >/dev/null 2>&1 || { err "$g is not in PATH"; return 1; }
     done

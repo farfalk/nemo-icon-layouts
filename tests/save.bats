@@ -13,6 +13,12 @@ load test_helper
     [ "$(cat "$P/topology")" = "HDMI-0=1920x1080+eDP-1-1=1680x1050" ]
 }
 
+@test "--save works in a Wayland session too" {
+    XDG_SESSION_TYPE=wayland run "$NL" --save
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"saved 2 icons for HDMI-0=1920x1080+eDP-1-1=1680x1050"* ]]
+}
+
 @test "--save leaves out the stale volume section Nemo ignores" {
     run "$NL" --save
     [ "$status" -eq 0 ]

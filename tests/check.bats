@@ -21,10 +21,23 @@ load test_helper
     [[ "$output" != *"3 current rows"* ]]
 }
 
-@test "--check refuses Wayland" {
+@test "--check accepts a Wayland session whose xrandr names real connectors" {
+    XDG_SESSION_TYPE=wayland run "$NL" --check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"wayland"* ]]
+}
+
+@test "--check refuses a Wayland session with only XWayland placeholder connectors" {
+    cat >"$FIX/bin/xrandr" <<'EOF'
+#!/bin/sh
+echo 'Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767'
+echo 'XWAYLAND0 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 0mm x 0mm'
+echo '   1920x1080     60.00*+'
+EOF
+    chmod +x "$FIX/bin/xrandr"
     XDG_SESSION_TYPE=wayland run "$NL" --check
     [ "$status" -eq 1 ]
-    [[ "$output" == *"X11 only"* ]]
+    [[ "$output" == *"placeholder"* ]]
 }
 
 @test "--check fails when nemo cannot report a version" {

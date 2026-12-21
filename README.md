@@ -62,11 +62,14 @@ match it does nothing, so a normal login does not restart the desktop.
 
 ## Requirements
 
-X11, Nemo 6.x, Cinnamon. `gio`, `xrandr`, `gsettings`, `flock`, `pgrep`, bash 4.4
-or newer. `--check` probes the session type, bash, those five commands, both
-stores and the view flags, and exits non-zero when this machine cannot be
-managed. It does not check the Cinnamon version or the Nemo version, only that
-Nemo answers. Wayland has no per-output desktop, so it is out of scope.
+X11 and Wayland, Nemo 6.x, Cinnamon. `gio`, `xrandr`, `gsettings`, `flock`,
+`pgrep`, bash 4.4 or newer. `--check` probes the session type, bash, those five
+commands, both stores and the view flags, and exits non-zero when this machine
+cannot be managed. It does not check the Cinnamon version or the Nemo version,
+only that Nemo answers. On Wayland, Nemo still runs through XWayland and xrandr
+must name the real connectors (modern XWayland passes them through); a session
+whose xrandr shows only placeholder outputs (`XWAYLAND0`, `default`) is refused,
+because a topology key built from them would be garbage.
 
 ## Install
 
@@ -148,12 +151,15 @@ it was applying, and nothing saves over that profile until a restore finishes or
 - **`metadata::monitor` is not always obeyed.** A profile that names one monitor
   for every icon restored onto that monitor, and Nemo still drew some of them on
   the other panel. The positions survive; the window is Nemo's call.
-- **X11 only.** The tool reads and writes Nemo's X11 desktop window, and refuses
-  to run under a Wayland session (`nemo-icon-layouts: this tool is X11 only`).
-  Started anyway, it exits 1 and its unit restarts it every few seconds. Leave
-  the watcher disabled on a Wayland login. A Wayland port is needed once Linux
-  Mint 27 ships Cinnamon 6.8, where the Wayland session stops being experimental
-  and becomes the default path.
+- **Wayland works through XWayland, with one caveat.** Nemo still runs as an
+  X11 client, so both stores and the write path are unchanged, and xrandr names
+  the real connectors on current XWayland. The caveat is naming: a connector
+  renumbered between session types (HDMI-0 on X11, HDMI-1 on Wayland) is a
+  different profile key, because only eDP indices are normalised away. The
+  first watcher run on such a topology logs "First time on ..." and remembers
+  the live arrangement as a new profile; check the desktop looks right before
+  that first run, or restore deliberately with `--restore --from KEY`. A session
+  whose xrandr shows only XWayland placeholder connectors is refused (exit 1).
 
 ## Uninstall
 
