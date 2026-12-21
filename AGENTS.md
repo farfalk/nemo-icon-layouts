@@ -67,10 +67,14 @@ ourselves; the desktop's auto-arrange toggle is the fix.
 **A profile is NUL-delimited.** Six tokens per record, monitor records first:
 
 ```
-m <index> <connector> <pitch_x> <pitch_y> <layout_ts>
+m <index> <identity> <pitch_x> <pitch_y> <layout_ts>
 k <section> <x> <y> <monitor> <scale>     keyfile section
 f <path>    <x> <y> <monitor> <scale>     real file, in gvfs metadata
 ```
+
+`<identity>` is the monitor's EDID token (`make.model.serial`) when every live
+output has a distinct one, otherwise its connector name — see the identity
+invariant below.
 
 Every *field* is NUL-terminated, not just every record, because a name may hold a
 newline, a tab or a `|`. `mapfile -d ''` is the only reader. A record shorter
@@ -80,9 +84,20 @@ fatal unbound variable with no message and no marker.
 **`metadata::*` values are all strings,** `metadata::monitor` included. Write them
 with `gio set -t string`; a `uint32` write changes the type Nemo reads back.
 
-**Monitor identity is the connector,** resolved to Nemo's index at restore time
-because the index renumbers. `xrandr` order is index order. An icon whose
-connector is gone is skipped and named.
+**Monitor identity is the EDID token when every output has one, else the
+connector.** The token is `make.model.serial` from the EDID (maker bytes 8-9,
+name descriptor tag 0xfc, serial bytes 12-15), read from Muffin's DisplayConfig
+on Wayland and from `xrandr --prop` on X11 (XWayland passes no EDID through).
+It is all-or-nothing and distinct: a shared or missing token falls back to
+connector names for the whole key, because two monitors with one identity
+would fold into one profile. `mon_of` matches identity first, then connector
+name, so profiles written in either form still resolve. The token survives
+kernel renumbers and session-type naming differences, which connector names
+do not: this machine's panel has been `eDP-1-2`, `eDP-1-1`, `eDP-1` across
+three kernel releases, and the same HDMI port has been `HDMI-0`, `HDMI-1-0`
+(X11) and `HDMI-1` (Wayland). Resolved to Nemo's index at restore time because
+the index renumbers. `xrandr` order is index order. An icon whose monitor is
+gone is skipped and named.
 
 **A restore that did not finish marks its profile.** `mark_failed` writes
 `.restore-failed` before the first write, never after the last: a signal or an OOM
@@ -136,14 +151,20 @@ off the screen. What does not fit is folded by `fit_pos` into the first free cel
 never onto a cell another icon holds. `fit_pos` must not be called in a command
 substitution: it records its cells in `FIT_USED`, and a subshell discards them.
 
-**The eDP index is not identity.** The panel has been `eDP-1-1`, `eDP-1-2`,
-`eDP-1` and `eDP-2` on the same cable, across resumes and a driver update.
-`normalise_conn` and `normalise_key` drop the whole index, in any position, so
-`eDP-1` and `eDP-2` are one screen. `mon_of` goes through `normalise_conn` too,
-so a profile whose monitor records name the old connector still resolves; without
-that, every icon in it is skipped as not connected. Only eDP is collapsed:
-`DP-1-5` and `DP-1-6` are different connectors. Saves go through `profile_dir`,
-so a renamed output gains its own directory and the old one stays as history.
+**The eDP index is not identity — and neither is any connector name.** The
+panel has been `eDP-1-1`, `eDP-1-2`, `eDP-1` and `eDP-2` on the same cable,
+across resumes and a driver update. EDID tokens supersede this when available;
+`normalise_conn` and `normalise_key` still drop the whole eDP index for the
+name-based fallback, in any position, so `eDP-1` and `eDP-2` are one screen.
+`mon_of` goes through `normalise_conn` too, so a profile whose monitor records
+name the old connector still resolves; without that, every icon in it is
+skipped as not connected. Only eDP is collapsed in the name path: `DP-1-5` and
+`DP-1-6` are different connectors. Saves go through `profile_dir`: with
+identities a renamed output keeps its profile (same physical monitor, same
+key); in the name fallback a renamed output gains its own directory and the
+old one stays as history. `resolve_auto` tries the live key first, then the
+same screens under their connector names, so pre-identity profiles stay
+reachable; `--from` keeps single-key semantics.
 
 **`--restore --from KEY` names a profile outright,** and the exact directory name
 is checked before any normalised match. That is the only way back to a profile
@@ -163,7 +184,9 @@ and `network://`, gets Nemo's own cell. Do not try to fix this by writing
 ## Non-obvious details
 
 `topology_key` drops the `+X+Y` offsets: they move with panels and scaling, and
-XFCE's bug 11266 is a one-pixel key miss. Connector plus resolution is identity.
+XFCE's bug 11266 is a one-pixel key miss. Identity plus resolution is identity:
+the EDID token when every output has a distinct one, the connector name
+otherwise.
 
 `pitch_assert` counts only rows whose `nemo-icon-position-timestamp` is at least
 their monitor group's layout timestamp. Volume sections are never deleted, so an

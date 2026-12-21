@@ -12,6 +12,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   connectors, and a session showing only XWayland placeholder outputs
   (`XWAYLAND0`, `default`) is refused with exit 1 rather than managed with
   garbage topology keys.
+- Monitor identity by EDID: when every output has a distinct EDID token
+  (`make.model.serial`, from Muffin's DisplayConfig on Wayland and
+  `xrandr --prop` on X11), topology keys and monitor records use the token
+  instead of the connector name. A profile saved in one session type then
+  restores in the other under renamed connectors, and kernel renumbers no
+  longer orphan profiles. Without a distinct token per output the key falls
+  back to connector names, and pre-identity profiles stay reachable through a
+  connector-name fallback in the auto resolve paths.
 
 ### Fixed
 

@@ -151,15 +151,16 @@ it was applying, and nothing saves over that profile until a restore finishes or
 - **`metadata::monitor` is not always obeyed.** A profile that names one monitor
   for every icon restored onto that monitor, and Nemo still drew some of them on
   the other panel. The positions survive; the window is Nemo's call.
-- **Wayland works through XWayland, with one caveat.** Nemo still runs as an
-  X11 client, so both stores and the write path are unchanged, and xrandr names
-  the real connectors on current XWayland. The caveat is naming: a connector
-  renumbered between session types (HDMI-0 on X11, HDMI-1 on Wayland) is a
-  different profile key, because only eDP indices are normalised away. The
-  first watcher run on such a topology logs "First time on ..." and remembers
-  the live arrangement as a new profile; check the desktop looks right before
-  that first run, or restore deliberately with `--restore --from KEY`. A session
-  whose xrandr shows only XWayland placeholder connectors is refused (exit 1).
+- **Wayland works through XWayland.** Nemo still runs as an X11 client, so
+  both stores and the write path are unchanged, and xrandr names the real
+  connectors on current XWayland. Profiles are keyed by EDID identity
+  (`make.model.serial` per monitor) when every output has a distinct one, so a
+  profile saved on X11 restores on Wayland even though the connectors are
+  named differently there; without a usable identity source the key falls back
+  to connector names. Profiles saved before identities existed stay reachable:
+  the auto paths try the connector-name key as a fallback, and `--restore
+  --from KEY` names any directory outright. A session whose xrandr shows only
+  XWayland placeholder connectors is refused (exit 1).
 
 ## Uninstall
 

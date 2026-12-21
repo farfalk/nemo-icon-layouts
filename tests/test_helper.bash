@@ -285,6 +285,12 @@ EOF
 # the process was frozen, which is the one thing sleep cannot imitate.
 cat "${FAKE_NOW:?}"
 EOF
-    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep" "$PH/notify-send" "$PH/date"
+    cat >"$PH/gdbus" <<'EOF'
+#!/bin/sh
+# No DisplayConfig unless a test provides one: identity lookups fail closed
+# into connector-name keys, and no test ever reaches the real session bus.
+exit 1
+EOF
+    chmod +x "$PH/nemo" "$PH/xrandr" "$PH/gio" "$PH/gsettings" "$PH/pgrep" "$PH/notify-send" "$PH/date" "$PH/gdbus"
     PATH="$PH:$PATH"
 }

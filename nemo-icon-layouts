@@ -153,11 +153,23 @@ desktop_dir() {
 # Sorted conn=WxH pairs. Offsets are deliberately excluded: they move with
 # panels and scaling, and a one-pixel change must not invent a new topology.
 topology_key() {
-    local conn wh out=''
-    while read -r conn wh; do
-        [ -n "${conn:-}" ] || continue
-        out="$out$conn=$wh"$'\n'
-    done < <(outputs)
+    load_outputs || return 1
+    local i field out=''
+    for ((i = 0; i < OUT_N; i++)); do
+        if [ "${KEY_BY_ID:-0}" -eq 1 ]; then field=${OUT_ID[i]}; else field=${OUT_CONN[i]}; fi
+        out="$out$field=${OUT_W[i]}x${OUT_H[i]}"$'\n'
+    done
+    [ -n "$out" ] || return 1
+    printf '%s' "$out" | sort | paste -sd+ -
+}
+
+# The same screens under their connector names: the key form profiles used
+# before identities existed, and the fallback when no EDID source answers.
+name_topology_key() {
+    local i out=''
+    for ((i = 0; i < ${OUT_N:-0}; i++)); do
+        out="$out${OUT_CONN[i]}=${OUT_W[i]}x${OUT_H[i]}"$'\n'
+    done
     [ -n "$out" ] || return 1
     printf '%s' "$out" | sort | paste -sd+ -
 }
@@ -292,6 +304,10 @@ run_check() {
 
     if topo=$(topology_key); then row topology "$topo"
     else bad topology 'xrandr reported no connected output'; fi
+    if load_outputs; then
+        if [ "${KEY_BY_ID:-0}" -eq 1 ]; then row identity 'EDID tokens'
+        else row identity 'connector names (no distinct EDID per output)'; fi
+    fi
 
     for d in "$sd"/profiles/*/; do
         [ -f "$d/$FAILED_MARK" ] || continue
@@ -413,12 +429,117 @@ placeholder_connectors() {
     outputs | awk '{print $1}' | grep -qxE 'XWAYLAND[0-9]*|default'
 }
 
+# ---------------------------------------------------------------------------
+# Monitor identity
+# ---------------------------------------------------------------------------
+
+# Connector names are not identity: the kernel renumbered this machine's panel
+# eDP-1-2 -> eDP-1-1 -> eDP-1 across three releases with the cable untouched,
+# and the two session types name the same port differently (X11 HDMI-1-0,
+# Wayland HDMI-1). What is stable is the EDID — maker, name descriptor,
+# serial — readable in both session types. A token is "make.model.serial",
+# sanitised because the key's separators are + and = and a directory name may
+# not hold a newline.
+
+# Raw identity lines "name<TAB>make<TAB>model<TAB>serial" -> "name token".
+tokfilter() {
+    awk -F'\t' '
+        function san(s) {
+            gsub(/[^A-Za-z0-9-]+/, ".", s)
+            gsub(/^\.+/, "", s); gsub(/\.+$/, "", s)
+            return s
+        }
+        {
+            serial = $4
+            sub(/^0x/, "", serial)
+            sub(/^0+/, "", serial)
+            if (serial == "") serial = "0"
+            make = san($2); model = san($3)
+            if (make == "" || model == "") next
+            print $1, make "." model "." serial
+        }'
+}
+
+# Wayland: Muffin's DisplayConfig names each monitor with its EDID make, model
+# (the name descriptor) and serial, under the same connector names xrandr
+# shows — XWayland takes those names from the compositor over xdg-output.
+muffin_ids() {
+    command -v gdbus >/dev/null 2>&1 || return 1
+    timeout 5 gdbus call --session --dest org.cinnamon.Muffin.DisplayConfig \
+        --object-path /org/cinnamon/Muffin/DisplayConfig \
+        --method org.cinnamon.Muffin.DisplayConfig.GetCurrentState 2>/dev/null |
+        tr -d '\n' |
+        grep -oE "\('[^']+', '[^']*', '[^']*', '0x[0-9a-fA-F]+'\)" |
+        sed -E "s/^\('([^']+)', '([^']*)', '([^']*)', '(0x[0-9a-fA-F]+)'\)$/\1\t\2\t\3\t\4/"
+}
+
+# X11: the EDID property xrandr --prop prints per output. XWayland does not
+# pass EDID through, so this source is X11-only. A monitor without a name
+# descriptor (tag 0xfc) gets no token and the key falls back to names.
+xrandr_ids() {
+    xrandr --prop 2>/dev/null | awk '
+        function h2d(s,   i, v) {
+            v = 0
+            for (i = 1; i <= length(s); i++)
+                v = v * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+            return v
+        }
+        function emit(   val, maker, serial, model, off, i, b, s) {
+            if (hex == "") { name = ""; return }
+            val = h2d(substr(hex, 17, 4))        # bytes 8-9, big-endian
+            maker = sprintf("%c%c%c", 64 + int(val / 1024) % 32, 64 + int(val / 32) % 32, 64 + val % 32)
+            serial = sprintf("%x", h2d(substr(hex, 25, 2)) + h2d(substr(hex, 27, 2)) * 256 \
+                + h2d(substr(hex, 29, 2)) * 65536 + h2d(substr(hex, 31, 2)) * 16777216)
+            model = ""
+            for (off = 54; off <= 108; off += 18) {
+                if (substr(hex, 2 * off + 1, 8) == "000000fc") {
+                    s = ""
+                    for (i = off + 5; i <= off + 17; i++) {
+                        b = substr(hex, 2 * i + 1, 2)
+                        if (b == "0a") break
+                        s = s sprintf("%c", h2d(b))
+                    }
+                    model = s
+                    break
+                }
+            }
+            if (model != "") printf "%s\t%s\t%s\t%s\n", name, maker, model, serial
+            name = ""; hex = ""
+        }
+        /^[^ \t]/ {
+            if (name != "") emit()
+            name = ($2 == "connected") ? $1 : ""
+            hex = ""; inedid = 0
+            next
+        }
+        /EDID:/ { inedid = 1; next }
+        inedid {
+            line = $0
+            gsub(/[ \t]/, "", line)
+            if (line ~ /^[0-9a-fA-F]+$/) { hex = hex line; next }
+            if (name != "") emit()
+            name = ""; hex = ""; inedid = 0
+        }
+        END { if (name != "") emit() }'
+}
+
+# "<connector> <token>" per output the session can identify.
+output_ids() {
+    case ${XDG_SESSION_TYPE:-} in
+        wayland) muffin_ids ;;
+        x11) xrandr_ids ;;
+        *) return 1 ;;
+    esac | tokfilter
+}
+
 load_outputs() {
-    local conn wh
+    local conn wh i name tok ok
     OUT_N=0
     OUT_CONN=()
     OUT_W=()
     OUT_H=()
+    OUT_ID=()
+    KEY_BY_ID=0
     while read -r conn wh; do
         [ -n "${conn:-}" ] || continue
         OUT_CONN+=("$conn")
@@ -426,7 +547,29 @@ load_outputs() {
         OUT_H+=("${wh#*x}")
         OUT_N=$((OUT_N + 1))
     done < <(outputs)
-    [ "$OUT_N" -gt 0 ]
+    [ "$OUT_N" -gt 0 ] || return 1
+
+    # Identities, all-or-nothing and distinct: a token shared by two outputs
+    # would fold two physical monitors into one profile, and a partial set
+    # would key some monitors by token and some by name.
+    local -A id_of=() seen=()
+    while read -r name tok; do
+        [ -n "${name:-}" ] && [ -n "${tok:-}" ] && id_of[$name]=$tok
+    done < <(output_ids)
+    ok=1
+    i=0
+    while [ "$i" -lt "$OUT_N" ]; do
+        tok=${id_of[${OUT_CONN[i]}]:-}
+        if [ -z "$tok" ] || [ -n "${seen[$tok]:-}" ]; then ok=0; break; fi
+        seen[$tok]=1
+        OUT_ID+=("$tok")
+        i=$((i + 1))
+    done
+    if [ "$ok" -eq 1 ] && [ "$i" -eq "$OUT_N" ]; then
+        KEY_BY_ID=1
+    else
+        OUT_ID=()
+    fi
 }
 
 # The output index of the internal panel is not identity: eDP-1, eDP-1-1,
@@ -443,6 +586,16 @@ normalise_conn() {
 # in it is skipped as "not connected" (2026-12-02 16:27: 23 skipped, 0 restored).
 mon_of() {
     local i=0
+    # Identity first: a profile written in another session type names the same
+    # physical monitor by its EDID token, not by this session's connector name.
+    while [ "$i" -lt "${OUT_N:-0}" ]; do
+        if [ -n "${OUT_ID[i]:-}" ] && [ "${OUT_ID[i]}" = "$1" ]; then
+            printf '%s %s %s' "$i" "${OUT_W[i]}" "${OUT_H[i]}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    i=0
     while [ "$i" -lt "${OUT_N:-0}" ]; do
         if [ "${OUT_CONN[i]}" = "$1" ] ||
             [ "$(normalise_conn "${OUT_CONN[i]}")" = "$(normalise_conn "$1")" ]; then
@@ -559,7 +712,7 @@ capture() {
         conn=${OUT_CONN[i]}
         p=$(pitch_now "$kf" "$i")
         ly=$(group_value "$kf" "desktop-monitor-$i" nemo-icon-view-layout-timestamp)
-        printf 'm\0%s\0%s\0%s\0%s\0%s\0' "$i" "$conn" "${p%x*}" "${p#*x}" "${ly:-0}"
+        printf 'm\0%s\0%s\0%s\0%s\0%s\0' "$i" "${OUT_ID[i]:-$conn}" "${p%x*}" "${p#*x}" "${ly:-0}"
         ly_all="$ly_all$i=${ly:-0} "
         i=$((i + 1))
     done
@@ -690,6 +843,23 @@ resolve_profile() {  # key -> PROFILE_DIR, PROFILE_NEAR
     [ -n "$best" ] || return 1
     PROFILE_DIR=$best
     PROFILE_NEAR=1
+}
+
+# The auto paths (restore without --from, the watcher's switch): the live key
+# first, then — only when that key is identity-based — the same screens under
+# their connector names, so profiles written before identities existed stay
+# reachable. --from never comes here: it names a profile outright and keeps
+# resolve_profile's single-key semantics.
+resolve_auto() {  # key -> PROFILE_DIR, PROFILE_NEAR
+    local namekey
+    if resolve_profile "$1"; then return 0; fi
+    if load_outputs && [ "${KEY_BY_ID:-0}" -eq 1 ]; then
+        namekey=$(name_topology_key) || namekey=''
+        if [ -n "$namekey" ] && [ "$namekey" != "$1" ]; then
+            if resolve_profile "$namekey"; then return 0; fi
+        fi
+    fi
+    return 1
 }
 
 # One writer at a time, held across the whole stop-write-start sequence.
@@ -1087,7 +1257,7 @@ run_save() {  # save | snapshot
 }
 
 run_apply() {  # restore | undo
-    local verb=$1 sd key dir rc
+    local verb=$1 sd key dir rc resolve
     sd=$(state_dir)
     manageable || return "$EX_NA"
 
@@ -1095,12 +1265,14 @@ run_apply() {  # restore | undo
         # --from names the profile outright: an exact name wins over the
         # capture that today's topology has, which is the only way to reach a
         # slot a first-visit save has taken over.
+        resolve=resolve_auto
         if [ -n "$FROM" ]; then
             key=$FROM
+            resolve=resolve_profile
         else
             key=$(topology_key) || { err 'xrandr reported no connected output'; return "$EX_NA"; }
         fi
-        if ! resolve_profile "$key"; then
+        if ! "$resolve" "$key"; then
             err "no profile for $key"
             list_available
             return "$EX_TOPO"
@@ -1281,7 +1453,7 @@ watch_switch() {
     # The boot arrives here too, with an empty WATCH_KEY: a keyfile left behind by
     # another arrangement must be restored, not saved over the profile for the
     # topology that is actually up (2026-12-14 14:00).
-    if resolve_profile "$key"; then
+    if resolve_auto "$key"; then
         dir=$PROFILE_DIR
         if profile_matches "$dir"; then
             if [ -z "$from" ]; then
