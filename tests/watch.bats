@@ -27,10 +27,11 @@ load test_helper
     make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
         m 0 eDP-1-1 127 92 0 k home 300 400 0 1
 
-    ( sleep 8; printf 'one\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 16
+    wait_boot "$FIX/watch.log"
+    printf 'one\n' >"$XRANDR_MODE"
+    sleep 8
     stop_watch
 
     grep -q 'watch: starting on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
@@ -42,10 +43,11 @@ load test_helper
 }
 
 @test "--watch says one line the first time it lands on an unknown topology" {
-    ( sleep 8; printf 'one\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 16
+    wait_boot "$FIX/watch.log"
+    printf 'one\n' >"$XRANDR_MODE"
+    sleep 8
     stop_watch
 
     grep -q 'First time on eDP-1-1=1680x1050' "$FIX/watch.log"
@@ -63,7 +65,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 7
+    wait_boot "$FIX/watch.log"
 
     printf "'false'\n" >"$GSETTINGS_STATE"    # the desktop is coming back: pgrep says no
     sleep 1
@@ -91,11 +93,11 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 7
+    wait_boot "$FIX/watch.log"
 
     # only gvfs changes: the keyfile is left alone, exactly like a file-only drag
     put_store "$note" metadata::nemo-icon-position 640,480
-    sleep 5
+    sleep 6
 
     stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - |
         awk -F'\t' '$1 == "f" && $2 ~ /note[.]txt$/ { print $3 "," $4 }')
@@ -115,12 +117,12 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 7
+    wait_boot "$FIX/watch.log"
 
     # gvfsd-metadata appends to home-*.log first and merges into home only every
     # 60 s or at 32 KB, so the stat of home alone would not move
     put_store_journal "$note" metadata::nemo-icon-position 640,480
-    sleep 5
+    sleep 6
 
     stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - |
         awk -F'\t' '$1 == "f" && $2 ~ /note[.]txt$/ { print $3 "," $4 }')
@@ -135,7 +137,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 8
+    wait_boot "$FIX/watch.log"
     stop_watch
 
     grep -q 'watch: starting on HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
@@ -150,7 +152,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 8
+    wait_boot "$FIX/watch.log"
     stop_watch
 
     grep -q 'watch: boot on HDMI-0=1920x1080+eDP-1-1=1680x1050, restored' "$FIX/watch.log"
@@ -187,9 +189,9 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 7
+    wait_boot "$FIX/watch.log"
     set_kf home nemo-icon-position 300,400    # a change the watcher would save
-    sleep 5
+    sleep 6
 
     grep -q 'not saving over HDMI-0=1920x1080+eDP-1-1=1680x1050' "$FIX/watch.log"
     stored=$(tr '\0' '\n' <"$P/icons" | paste - - - - - - | awk -F'\t' '$2 == "home" { print $3 "," $4 }')

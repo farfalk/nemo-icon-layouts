@@ -13,7 +13,7 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 4
+    wait_boot "$FIX/watch.log"
 
     chmod 500 "$P"                            # the next save cannot write
     set_kf home nemo-icon-position 300,400    # a hand-made change
@@ -41,12 +41,12 @@ load test_helper
 
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 4
+    wait_boot "$FIX/watch.log"
 
     # the wake: the wall clock jumps and HDMI-0 has not been re-detected yet
     printf 'one\n' >"$XRANDR_MODE"
     printf '%s\n' "$((t0 + 600))" >"$FAKE_NOW"
-    sleep 5
+    sleep 6
 
     # inside the quiet window a missing output is a driver in progress, so the
     # laptop-only profile must not be restored over the live arrangement
@@ -65,10 +65,11 @@ load test_helper
     make_profile "$NEMO_ICON_LAYOUTS_STATE/profiles/eDP-1-1=1680x1050" \
         m 0 eDP-1-1 127 92 0 k home 300 400 0 1 k trash 1570 383 0 1
 
-    ( sleep 4; printf 'fallback\n' >"$XRANDR_MODE" ) &
     "$NL" --watch >"$FIX/watch.log" 2>&1 &
     WPID=$!
-    sleep 13
+    wait_boot "$FIX/watch.log"
+    printf 'fallback\n' >"$XRANDR_MODE"
+    sleep 8
     stop_watch
 
     # without the fallback lookup this is "First time on eDP-1-1=1440x900" and

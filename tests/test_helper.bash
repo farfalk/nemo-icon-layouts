@@ -43,6 +43,18 @@ stop_watch() {
 
 teardown() { stop_watch; }
 
+# Block until the boot switch has logged its line ("boot on ..." or "First time
+# on ..."), so a test that then flips $XRANDR_MODE cannot race the settle.
+wait_boot() {  # watch.log
+    local i=0
+    while [ "$i" -lt 40 ]; do
+        grep -qE 'watch: boot|watch: First time on' "$1" 2>/dev/null && return 0
+        sleep 0.5
+        i=$((i + 1))
+    done
+    return 1
+}
+
 write_keyfile() {
     cat >"$NEMO_ICON_LAYOUTS_CONFIG/desktop-metadata" <<'EOF'
 # keep me: a comment must survive every write
